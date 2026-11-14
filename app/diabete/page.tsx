@@ -93,6 +93,8 @@ import {
 } from "@/lib/night-review";
 import { isLearnable } from "@/lib/insulin-log-values";
 import NightReviewCard from "@/components/diabete/NightReviewCard";
+import { assessNightRisk, measurePredictionAccuracy } from "@/lib/night-risk";
+import { assessMealTest } from "@/lib/protocol";
 import DecisionBoard from "@/components/diabete/DecisionBoard";
 import { capDoseByPrediction } from "@/lib/dose-capping";
 import { useWhoop } from "@/hooks/useWhoop";
@@ -2162,6 +2164,37 @@ export default function DiabetePage() {
     }
   }
 
+  // ─── Mon protocole : ce repas comptera-t-il ? ─────────────────────────
+  const mealTest = useMemo(
+    () =>
+      assessMealTest({
+        mealType: mealTime,
+        carbsGrams,
+        liveGlucose: liveValueForBolus,
+        iobUnits: iob.totalIOB,
+        carbsUncertain,
+        sportAround: isPreWorkout || (exerciseAdjustment?.reductionPct ?? 0) > 0,
+      }),
+    [mealTime, carbsGrams, liveValueForBolus, iob.totalIOB, carbsUncertain, isPreWorkout, exerciseAdjustment],
+  );
+
+  // ─── Nuit : risque d'hypo compté sur les nuits passées (nov. 2026) ────
+  // Recalculé par tranches de 5 min : le résultat ne change pas à la minute.
+  const riskTick = Math.floor(nowTick / 300_000) * 300_000;
+  const nightRisk = useMemo(() => {
+    if (!isEveningHours || liveGlucose?.value === undefined) return null;
+    return assessNightRisk({
+      points: archivePoints,
+      currentGlucose: liveGlucose.value,
+      nowMs: riskTick,
+      basalChangedAtMs: basalChangeMs ?? undefined,
+    });
+  }, [isEveningHours, liveGlucose?.value, archivePoints, riskTick, basalChangeMs]);
+  const nightAccuracy = useMemo(
+    () => measurePredictionAccuracy(nightPredictionLogs),
+    [nightPredictionLogs],
+  );
+
   return (
     <div className="max-w-[720px] mx-auto px-4 sm:px-6 py-5 lg:py-8">
       <StoreRestoreBanner />
@@ -2368,6 +2401,8 @@ export default function DiabetePage() {
       {isEveningHours && (
         <>
           <NightBrain
+            risk={nightRisk}
+            accuracy={nightAccuracy}
             input={nightBrainInput}
             calibration={{
               driftPerHour: nightCalibration.drift.driftPerHour,
@@ -2624,7 +2659,7 @@ export default function DiabetePage() {
                 <Sparkle className="w-3.5 h-3.5 text-diabete shrink-0 mt-0.5" />
                 <div className="min-w-0 flex-1">
                   <p className="text-[11px] text-text-primary font-medium leading-snug">
-                    Tes {avg.count} derniers &laquo; {tag.label} &raquo; : ~
+                    Tes {avg.count} derniers « {tag.label} » : ~
                     <span className="num text-diabete">{avg.avgFat}g</span> lip +{" "}
                     <span className="num text-diabete">{avg.avgProtein}g</span> prot
                   </p>
@@ -3246,6 +3281,26 @@ export default function DiabetePage() {
             );
           })()}
 
+          {/* Ce repas servira-t-il à valider le ratio ? (Mon protocole, nov.
+              2026) — dit AVANT d'injecter, pour que l'analyse cesse d'être
+              affamée par des repas écartés qu'on ne découvrait qu'après. */}
+          {mealTest && (
+            <div className={`${mealTest.counts ? "note" : "info"} mb-3`}>
+              <div>
+                <b>
+                  {mealTest.counts
+                    ? "Repas propre : il comptera pour valider ce ratio"
+                    : "Ce repas ne comptera pas pour valider le ratio"}
+                </b>
+                <p>
+                  {mealTest.counts
+                    ? mealTest.afterwards
+                    : `${mealTest.blockers.join(" · ")}. La dose reste la bonne : c'est seulement qu'il ne prouvera rien sur le ratio.`}
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Conseil de timing d'injection (pré-bolus / pendant / après) */}
           {(() => {
             // I2 (revue finale) : 3e site du motif « valeur par défaut du
@@ -3389,7 +3444,7 @@ export default function DiabetePage() {
                   <div className="min-w-0 flex-1">
                     <p className="text-[11px] text-text-secondary leading-snug">
                       Whoop n&apos;a pas retrouvé ta séance de {label.toLowerCase()} —
-                      elle reste prise en compte, annule-la si elle n&apos;a pas eu lieu.
+                      elle reste prise en compte, annule-la si elle n’a pas eu lieu.
                     </p>
                     <button
                       type="button"
@@ -3621,7 +3676,7 @@ export default function DiabetePage() {
                       {preSportBriefing.iobAtStartU.toFixed(1).replace(".", ",")} U · effort{" "}
                       {preSportBriefing.exerciseImpactMgDl > 0 ? "+" : ""}
                       {Math.round(preSportBriefing.exerciseImpactMgDl)} mg/dL (
-                      {Math.round(preSportBriefing.iobFactor * 100)} % de l&apos;effet plein)
+                      {Math.round(preSportBriefing.iobFactor * 100)} % de l’effet plein)
                     </p>
                   </>
                 ) : (

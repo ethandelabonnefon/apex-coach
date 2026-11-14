@@ -760,7 +760,7 @@ export default function DiabeteParametresPage() {
         <p className="text-xs text-text-tertiary leading-snug mb-4">
           Part du bolus glucides ajoutée en 2<sup>e</sup> injection quand le repas
           est gras. En dessous de {FAT_COVERAGE_MIN_G} g de lipides, aucune
-          injection. Les protéines n&apos;entrent pas dans ce calcul.
+          injection. Les protéines n’entrent pas dans ce calcul.
         </p>
 
         <div className="space-y-2">
