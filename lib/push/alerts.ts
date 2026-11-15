@@ -8,6 +8,10 @@
  * Règles :
  *  - hypo (< 70) → alerte rouge urgente, pas de re-alerte avant 20 min
  *  - hyper (> 250) → alerte rouge, pas de re-alerte avant 30 min
+ *  - hypo en approche (flèche qui mène sous 70 en 20 min) → « prends 10-15 g »
+ *  - hyper en approche (flèche qui mène au-dessus de la plage, ou haut et
+ *    stable) → « fais N U » ou « n'ajoute rien, revérifie », selon l'insuline
+ *    active lue dans la sauvegarde du store (cf. high-prediction.ts)
  *  - retour en plage → reset les timestamps pour re-alerter à la prochaine sortie
  */
 
@@ -24,6 +28,8 @@ import {
   setLastLowSoonAlert,
   getMonitorState,
   setMonitorState,
+  getHighSoonState,
+  setHighSoonState,
   setLastBackInRange,
   removeSubscription,
   isKvConfigured,
@@ -32,6 +38,11 @@ import { fetchGlucoseSnapshot } from "@/lib/libre-link/client";
 import { isLibreLinkConfigured } from "@/lib/libre-link/config";
 import { assessLowSoon, readingAgeMinutes, MAX_READING_AGE_MIN } from "./low-prediction";
 import { assessMonitor } from "./monitor-outage";
+import { assessHighSoon, mayWarnHighSoon } from "./high-prediction";
+import { buildHighContext } from "./high-context";
+import { getLatestBackup } from "@/lib/store-backup/store";
+import { getAllReminders } from "@/lib/reminders/store";
+import { isValidTimeZone, localParts } from "@/lib/local-time";
 
 // Init VAPID une fois par cold-start
 let vapidInitialized = false;
@@ -51,6 +62,7 @@ export type GlucoseAlertPayload = {
     | "hypo"
     | "hypo-soon"
     | "hyper"
+    | "hyper-soon"
     | "split"
     | "meal-confirm"
     | "post-session"
@@ -109,7 +121,7 @@ export async function sendGlucosePush(
 export type CheckResult = {
   ok: boolean;
   value?: number;
-  action: "none" | "hypo" | "hypo-soon" | "hyper" | "skipped_backoff" | "skipped_stale" | "error";
+  action: "none" | "hypo" | "hypo-soon" | "hyper" | "hyper-soon" | "skipped_backoff" | "skipped_stale" | "error";
   reason?: string;
   sentReason?: string;
 };
@@ -158,6 +170,101 @@ async function reportMonitorHealth(
     await setMonitorState(next);
   } catch (err) {
     console.error("[push/alerts] monitor health:", err instanceof Error ? err.message : err);
+  }
+}
+
+/**
+ * « Hyper en approche » (cf. `high-prediction.ts`). Renvoie `null` quand il
+ * n'y a rien à dire. Ne lève jamais : une erreur ici ne doit pas masquer le
+ * résultat du contrôle de glycémie.
+ */
+async function checkHighSoon(
+  snapshot: Awaited<ReturnType<typeof fetchGlucoseSnapshot>>,
+  ageMin: number,
+  now: number,
+): Promise<CheckResult | null> {
+  const value = snapshot.current.value;
+  const trend = snapshot.current.trend;
+  try {
+    const state = await getHighSoonState();
+    const gateThreshold = state.thresholdHigh ?? PUSH_CONFIG.alertThresholds.high;
+    if (!mayWarnHighSoon({ value, trend, readingAgeMin: ageMin, thresholdHigh: gateThreshold })) {
+      return null;
+    }
+    if (state.at && now - state.at < PUSH_CONFIG.highSoonReAlertMinutes * 60_000) {
+      return { ok: true, value, action: "skipped_backoff", reason: "high_soon_backoff" };
+    }
+
+    const [backup, reminders] = await Promise.all([getLatestBackup(), getAllReminders()]);
+    const ctx = buildHighContext({
+      state: backup?.state ?? null,
+      savedAt: backup?.savedAt,
+      nowMs: now,
+      recentReadings: snapshot.history.map((h) => ({ t: new Date(h.date).getTime(), value: h.value })),
+      advised:
+        state.advisedAt && state.advisedUnits
+          ? { atMs: state.advisedAt, units: state.advisedUnits }
+          : null,
+    });
+    if (!ctx) return null;
+    if (ctx.thresholdHigh !== state.thresholdHigh) {
+      await setHighSoonState({ ...state, thresholdHigh: ctx.thresholdHigh });
+    }
+
+    // 2e injection programmée et pas encore faite : la plus proche.
+    let pendingSplit: { units: number; minutesUntil: number } | null = null;
+    for (const r of reminders) {
+      if (r.status !== "pending" || (r.kind ?? "split") !== "split") continue;
+      const minutesUntil = (new Date(r.triggerAt).getTime() - now) / 60_000;
+      if (!Number.isFinite(minutesUntil) || minutesUntil < -60) continue;
+      if (!pendingSplit || minutesUntil < pendingSplit.minutesUntil) {
+        pendingSplit = { units: r.units, minutesUntil };
+      }
+    }
+
+    const timeZone = backup?.timeZone;
+    const res = assessHighSoon({
+      value,
+      trend,
+      readingAgeMin: ageMin,
+      target: ctx.target,
+      thresholdHigh: ctx.thresholdHigh,
+      isf: ctx.isf,
+      iobUnits: ctx.iobUnits,
+      localHour: isValidTimeZone(timeZone) ? localParts(now, timeZone).hour : undefined,
+      minutesSinceLow: ctx.minutesSinceLow,
+      pendingSplit,
+      sportSoon: ctx.sportSoon,
+      exerciseReductionPct: ctx.exerciseReductionPct,
+    });
+    if (!res.warn || !res.title || !res.body) return null;
+
+    const sent = await sendGlucosePush({
+      type: "hyper-soon",
+      title: res.title,
+      body: res.body,
+      value,
+      url: "/diabete",
+    });
+    if (sent.sent) {
+      const dose = res.advice?.kind === "dose" ? res.advice.units : undefined;
+      await setHighSoonState({
+        at: now,
+        advisedAt: dose ? now : state.advisedAt,
+        advisedUnits: dose ?? state.advisedUnits,
+        thresholdHigh: ctx.thresholdHigh,
+      });
+    }
+    return {
+      ok: true,
+      value,
+      action: "hyper-soon",
+      reason: res.advice?.kind === "dose" ? `dose_${res.advice.units}u` : res.advice?.why,
+      sentReason: sent.reason,
+    };
+  } catch (err) {
+    console.error("[push/alerts] high-soon:", err instanceof Error ? err.message : err);
+    return null;
   }
 }
 
@@ -218,6 +325,12 @@ export async function checkGlucoseAndAlert(): Promise<CheckResult> {
       if (res.sent) await setLastLowSoonAlert(now);
       return { ok: true, value, action: "hypo-soon", sentReason: res.reason };
     }
+
+    // Hyper en approche : ça monte vers le haut de la plage, ou c'est haut
+    // et stable avec une correction possible. Le message dépend de
+    // l'insuline déjà active.
+    const high = await checkHighSoon(snapshot, ageMin, now);
+    if (high) return high;
 
     return { ok: true, value, action: "none" };
   }

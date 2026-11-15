@@ -112,7 +112,7 @@ self.addEventListener("push", (event) => {
     badge: "/icons/icon-192x192.png",
     tag: notifTag,
     // Les alertes hypo/hyper et les rappels de dose sont urgents → renotify
-    renotify: isUrgent || payload.type === "hyper",
+    renotify: isUrgent || payload.type === "hyper" || payload.type === "hyper-soon",
     requireInteraction: isUrgent,
     vibrate:
       payload.type === "hypo" || payload.type === "hypo-soon"

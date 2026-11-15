@@ -28,11 +28,15 @@ export const PUSH_CONFIG = {
   hyperReAlertMinutes: 30,
   /** Ne pas re-alerter « hypo en approche » avant ces minutes */
   lowSoonReAlertMinutes: 30,
+  /** Ne pas re-alerter « hyper en approche » avant ces minutes */
+  highSoonReAlertMinutes: 30,
 
   /** Seuils d'alerte (peuvent diverger des seuils UI : on alerte uniquement en zones vraiment critiques) */
   alertThresholds: {
     hypo: 70, // < → push rouge "Hypo"
     hyper: 250, // > → push rouge "Hyper"
+    /** Haut de plage par défaut pour « hyper en approche », si les réglages ne sont pas connus. */
+    high: 180,
   },
 } as const;
 
