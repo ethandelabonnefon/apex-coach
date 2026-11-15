@@ -24,6 +24,8 @@ import { deviceTimeZone } from "@/lib/local-time";
 import { Button } from "@/components/ui/Button";
 import { analyzeBasal, buildBasalInputs, type BasalAdvice, type DailyStrain } from "@/lib/basal-advisor";
 import { assessGoal, DEFAULT_A1C_GOAL, type GoalAssessment } from "@/lib/glycemic-goal";
+import { buildFastingEvents, buildProtocol, findFastingWindows, type Protocol } from "@/lib/protocol";
+import ProtocolPanel from "@/components/diabete/ProtocolPanel";
 import {
   analyzeAllSlots,
   formatRatio,
@@ -271,6 +273,29 @@ export default function DecisionBoard() {
     nowMs,
   ]);
 
+  // ─── Mon protocole : lente puis ratios, preuves comptées ──────────────
+  // Fenêtres à jeun cherchées depuis le dernier changement de lente (ou
+  // 30 jours) : c'est la seule période qui dit quelque chose de la dose
+  // actuelle.
+  const protocol = useMemo<Protocol | null>(() => {
+    if (!points || points.length === 0 || !slots) return null;
+    const fromMs = Math.max(nowMs - 30 * 86_400_000, basalChangedAtMs ?? 0);
+    const windows = findFastingWindows({
+      points,
+      ...buildFastingEvents(insulinLogs, carbEntries),
+      fromMs,
+      nowMs,
+    });
+    return buildProtocol({
+      basalDose: profile.basalDose,
+      basalAdvice: basal,
+      windows,
+      slots,
+      basalChangedAtMs,
+      nowMs,
+    });
+  }, [points, slots, insulinLogs, carbEntries, profile.basalDose, basal, basalChangedAtMs, nowMs]);
+
   const slotsToReview = (slots ?? []).filter(
     (s) => s.verdict === "over-bolus" || s.verdict === "under-bolus",
   );
@@ -330,6 +355,7 @@ export default function DecisionBoard() {
             : "steel";
 
   return (
+    <>
     <section className="panel" aria-label="Bilan automatique">
       <div className="panel-hd">
         <h2>Bilan automatique</h2>
@@ -486,5 +512,10 @@ export default function DecisionBoard() {
         </div>
       )}
     </section>
+
+    {/* `key` = étape en cours : si elle change (lente validée → premier
+        ratio), le panneau s'ouvre sur la nouvelle étape. */}
+    {protocol && <ProtocolPanel key={protocol.focus ?? "done"} protocol={protocol} />}
+    </>
   );
 }

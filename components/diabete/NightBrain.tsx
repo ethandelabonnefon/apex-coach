@@ -21,6 +21,7 @@ import {
 import { Button } from "@/components/ui/Button";
 import type { BedtimePrediction } from "@/lib/bedtime-advisor";
 import { LATE_CARB_MIN_NIGHTS } from "@/lib/night-calibration";
+import type { NightRisk, PredictionAccuracy } from "@/lib/night-risk";
 import {
   Moon,
   Sunrise,
@@ -74,6 +75,10 @@ interface NightBrainProps {
   onResetCalibration?: (sinceMs: number) => void;
   /** Bouton « Je vais me coucher » (câblé côté page). */
   bedtime?: BedtimeProps;
+  /** Risque d'hypo nocturne compté sur les nuits passées comparables. */
+  risk?: NightRisk | null;
+  /** Précision mesurée de la prévision de réveil. */
+  accuracy?: PredictionAccuracy | null;
 }
 
 export interface BedtimeProps {
@@ -148,6 +153,8 @@ export default function NightBrain({
   onResetCalibration,
   onIncludeNight,
   bedtime,
+  risk,
+  accuracy,
 }: NightBrainProps) {
   const [open, setOpen] = useState(true);
   const [showBreakdown, setShowBreakdown] = useState(false);
@@ -217,6 +224,10 @@ export default function NightBrain({
         />
       )}
 
+      {/* Risque d'hypo lu sur les nuits passées — affiché même plan replié :
+          c'est l'information la plus fiable de cette carte. */}
+      {risk && risk.level !== "unknown" && <NightRiskBlock risk={risk} />}
+
       {!open ? (
         <p className="text-[11px] text-text-tertiary leading-relaxed">
           {plan.steps.length} étape{plan.steps.length > 1 ? "s" : ""} pour la
@@ -239,6 +250,19 @@ export default function NightBrain({
               <PredictionTile key={p.label} prediction={p} />
             ))}
           </div>
+
+          {/* Précision MESURÉE de ces prévisions : un chiffre seul laisse
+              croire à une précision qu'il n'a pas. */}
+          {accuracy && (
+            <p className="text-[11px] text-text-tertiary leading-relaxed mb-3">
+              Sur tes {accuracy.nights} dernières nuits, la prévision de réveil s’est
+              trompée de <span className="num">{accuracy.meanAbsError}</span> mg/dL en moyenne
+              (à ±30 dans <span className="num">{accuracy.within30Pct}</span> % des cas).{" "}
+              {accuracy.meanAbsError > 40
+                ? "C'est une tendance, pas une mesure : pour décider, fie-toi au risque d'hypo ci-dessus, compté sur tes vraies nuits."
+                : "Elle est fiable ces temps-ci."}
+            </p>
+          )}
 
           {/* Breakdown */}
           <button
@@ -288,6 +312,29 @@ export default function NightBrain({
         </>
       )}
     </section>
+  );
+}
+
+/**
+ * Risque d'hypo cette nuit, compté sur les nuits passées qui commençaient
+ * dans la même tranche de glycémie (cf. lib/night-risk.ts). Aucun modèle :
+ * un décompte, vérifiable à la main.
+ */
+function NightRiskBlock({ risk }: { risk: NightRisk }) {
+  const cls = risk.level === "high" ? "alert" : risk.level === "moderate" ? "info" : "note";
+  return (
+    <div className={`${cls} mb-3`}>
+      <div>
+        <b>{risk.headline}</b>
+        <p>{risk.detail}</p>
+        {risk.clearlySaferAbove && risk.safeFrom !== null && (
+          <p>
+            Une collation pour te coucher vers {risk.safeFrom} mg/dL est ce qui a le mieux
+            marché jusqu’ici.
+          </p>
+        )}
+      </div>
+    </div>
   );
 }
 
