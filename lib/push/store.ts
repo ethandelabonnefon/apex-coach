@@ -67,6 +67,30 @@ export async function setLastLowSoonAlert(ts: number): Promise<void> {
   await kv.set(K_LAST_LOW_SOON, ts);
 }
 
+const K_HIGH_SOON = "push:high-soon";
+
+/**
+ * Dernière alerte « hyper en approche » : quand, quelle dose conseillée, et
+ * le haut de plage vu dans les réglages (sert au premier filtre du passage
+ * suivant, sans relire toute la sauvegarde).
+ */
+export interface HighSoonState {
+  /** Dernière notification envoyée (ms) — anti-répétition. */
+  at?: number;
+  /** Dernière DOSE conseillée : gardée à part, une notification sans dose ne doit pas l'effacer. */
+  advisedAt?: number;
+  advisedUnits?: number;
+  thresholdHigh?: number;
+}
+
+export async function getHighSoonState(): Promise<HighSoonState> {
+  return (await kv.get<HighSoonState>(K_HIGH_SOON)) ?? {};
+}
+
+export async function setHighSoonState(state: HighSoonState): Promise<void> {
+  await kv.set(K_HIGH_SOON, state);
+}
+
 const K_MONITOR_STATE = "push:monitor-state";
 
 /** État de la panne de surveillance en cours (cf. lib/push/monitor-outage.ts). */
