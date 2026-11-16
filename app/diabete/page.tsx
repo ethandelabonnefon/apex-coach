@@ -48,6 +48,7 @@ import {
 } from "@/lib/meal-tags";
 import { getMealTypeHistory, getAvgMacrosForTag, type ArchivePoint } from "@/lib/meal-analytics";
 import { openYazio } from "@/lib/external-apps";
+import { assessStacking } from "@/lib/stacking-guard";
 import {
   scheduleReminderOnServer,
   cancelReminderOnServer,
@@ -171,6 +172,18 @@ const MEAL_TAG_ICONS = {
 } as const;
 
 type GlucoseTone = "low" | "normal" | "high" | "critical";
+
+/** 7.4 → « 7,4 » · 7 → « 7 ». */
+function frU(n: number): string {
+  const r = Math.round(n * 10) / 10;
+  return (Number.isInteger(r) ? r.toFixed(0) : r.toFixed(1)).replace(".", ",");
+}
+
+/** Heure locale « 17 h 45 ». */
+function clockLabel(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getHours()} h ${String(d.getMinutes()).padStart(2, "0")}`;
+}
 
 function glucoseTone(value: number): GlucoseTone {
   if (value < 70 || value > 250) return "critical";
@@ -848,6 +861,22 @@ export default function DiabetePage() {
   ]);
   const finalUnits = unitsOverride ?? cappedDose.units;
 
+  // ─── Garde-fou d'empilement (16/11/2026) ──────────────────────────
+  // Dose montée au-dessus de la proposition alors que de la rapide
+  // travaille encore : on dit combien, et jusqu'à quelle heure attendre.
+  const stacking = useMemo(
+    () =>
+      assessStacking({
+        proposedUnits: cappedDose.units,
+        chosenUnits: finalUnits,
+        iobUnits: iob.totalIOB,
+        injections: iob.details.map((d) => ({ units: d.units, minutesAgo: d.minutesAgo })),
+        isf: diabetesConfig.insulinSensitivityFactor,
+        nowMs: nowTick,
+      }),
+    [cappedDose.units, finalUnits, iob, diabetesConfig.insulinSensitivityFactor, nowTick],
+  );
+
   // ─── Niveau de confiance des macros (Phase 11, mai 2026) ──────
   // - "precise" : l'utilisateur a saisi ses macros manuellement (Yazio)
   // - "preset"  : tag sélectionné mais valeurs preset utilisées
@@ -869,6 +898,18 @@ export default function DiabetePage() {
 
   function handleLogInjection() {
     if (finalUnits <= 0) return;
+    if (stacking) {
+      const wait = stacking.waitUntilMs
+        ? ` Ta dernière injection n'aura fait l'essentiel de son effet que vers ${clockLabel(stacking.waitUntilMs)}.`
+        : "";
+      const ok = confirm(
+        `Tu enregistres ${finalUnits} U alors que l'app en propose ${cappedDose.units}, ` +
+          `avec ${frU(stacking.iobUnits)} U de rapide encore actives.${wait}\n\n` +
+          `Ces ${stacking.extraUnits} U en plus te feront descendre d'environ ${stacking.extraDropMgDl} mg/dL de plus.\n\n` +
+          "Enregistrer quand même ?",
+      );
+      if (!ok) return;
+    }
     const overridden = unitsOverride !== null && unitsOverride !== cappedDose.units;
     const baseNote =
       isPreWorkout && preWorkoutSport ? `pré-${preWorkoutSport.label.toLowerCase()}` : "";
@@ -3193,6 +3234,28 @@ export default function DiabetePage() {
               </button>
             ) : null}
           </div>
+
+          {/* Empilement : dose montée au-dessus de la proposition avec de
+              la rapide encore active. N'empêche rien, dit ce qui travaille. */}
+          {stacking && (
+            <div className="alert mb-3" role="alert">
+              <div>
+                <b>
+                  {`${stacking.extraUnits} U de plus que proposé, avec ${frU(stacking.iobUnits)} U encore actives`}
+                </b>
+                <p>
+                  {stacking.lastInjection
+                    ? `Ta dernière injection (${frU(stacking.lastInjection.units)} U à ${clockLabel(stacking.lastInjection.atMs)}) ${
+                        stacking.waitUntilMs
+                          ? `n’aura fait l’essentiel de son effet que vers ${clockLabel(stacking.waitUntilMs)} : attends cette heure avant d’ajouter.`
+                          : "travaille encore."
+                      } `
+                    : ""}
+                  {`Une glycémie haute réagit avec 2 à 3 h de retard, puis tout tombe d’un coup. Ces ${stacking.extraUnits} U en plus, c’est environ ${stacking.extraDropMgDl} mg/dL de baisse supplémentaire.`}
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Rappel plafonnement — le détail ci-dessous porte sur la dose
               CANDIDATE (avant plafonnement), jamais sur finalUnits. Sans ce

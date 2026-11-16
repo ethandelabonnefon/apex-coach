@@ -218,12 +218,12 @@ test("le scénario 30 000 pas : hypos à toute heure, toutes après un repas →
   assert.equal(advice.status, "reduce");
   assert.equal(advice.evidence.recentFasting, 0);
   assert.equal(advice.evidence.recentEpisodes, 4);
-  assert.equal(advice.proposedDose, 23, "10 % de 26 U arrondi = 3 U");
+  assert.equal(advice.proposedDose, 24, "10 % de 26 U = 3 U, plafonné à 2 U par marche");
   assert.equal(advice.activity?.elevated, true);
   assert.ok(advice.reasons.some((r) => r.includes("charge d'activité")));
 });
 
-test("une hypo sévère à jeun déclenche le pas renforcé, plafonné à 4 U", () => {
+test("une hypo sévère à jeun ne fait plus sauter de marche : 2 U, pas 4", () => {
   let pts = curve(7, flat(115));
   pts = withHypo(pts, at(0, 4, 0), 48);
   pts = withHypo(pts, at(1, 5, 0), 62);
@@ -234,7 +234,8 @@ test("une hypo sévère à jeun déclenche le pas renforcé, plafonné à 4 U", 
     nowMs: NOW,
   });
   assert.equal(advice.status, "reduce");
-  assert.equal(advice.proposedDose, 24, "20 % de 28 = 5,6 → plafonné à 4 U");
+  assert.equal(advice.proposedDose, 26, "28 U → 26 U : jamais plus de 2 U d'un coup");
+  assert.match(advice.headline, /Baisse ta lente de 2 U \(28 → 26 U\)/);
 });
 
 test("trois hypos après le même repas, le même créneau → ce n'est pas la lente", () => {
@@ -282,13 +283,13 @@ test("les hypos d'AVANT le dernier changement de lente ne comptent plus", () => 
   assert.equal(advice.evidence.longFasting, 0);
 });
 
-test("lente changée il y a moins de 48 h → observation, jamais de nouvelle baisse", () => {
+test("lente changée il y a moins de 24 h → observation, jamais de nouvelle baisse", () => {
   let pts = curve(7, flat(115));
   pts = withHypo(pts, at(0, 4, 0), 60);
   pts = withHypo(pts, at(0, 9, 0), 60);
   const advice = analyzeBasal({
     points: pts,
-    boluses: [],
+    boluses: mealBoluses(7),
     basalDose: 22,
     basalChangedAtMs: NOW - 20 * HOUR,
     nowMs: NOW,
@@ -301,7 +302,7 @@ test("capteur muet → données insuffisantes, pas « tout va bien »", () => {
   const pts = curve(7, flat(115)).filter((p) => p.t < NOW - 2.5 * DAY);
   const advice = analyzeBasal({
     points: pts,
-    boluses: [],
+    boluses: mealBoluses(7),
     basalDose: 24,
     nowMs: NOW,
   });
@@ -406,13 +407,81 @@ test("nuits qui descendent sans hypo → surveillance", () => {
   assert.match(advice.headline, /nuits descendent/);
 });
 
-test("reductionUnits : 10 % arrondi, au moins 1 U, au plus 4 U", () => {
-  assert.equal(reductionUnits(24, false), 2);
-  assert.equal(reductionUnits(26, false), 3);
-  assert.equal(reductionUnits(8, false), 1);
-  assert.equal(reductionUnits(4, false), 1);
-  assert.equal(reductionUnits(24, true), 4);
-  assert.equal(reductionUnits(60, false), 4);
+test("reductionUnits : 10 % arrondi, au moins 1 U, jamais plus de 2 U", () => {
+  assert.equal(reductionUnits(24), 2);
+  assert.equal(reductionUnits(22), 2);
+  assert.equal(reductionUnits(26), 2);
+  assert.equal(reductionUnits(8), 1);
+  assert.equal(reductionUnits(4), 1);
+  assert.equal(reductionUnits(60), 2);
+});
+
+test("le cas du 13/11 : 22 U avec une hypo sévère → 20 U proposés, pas 18", () => {
+  let pts = curve(7, flat(115));
+  pts = withHypo(pts, at(0, 4, 0), 53);
+  pts = withHypo(pts, at(1, 5, 0), 62);
+  pts = withHypo(pts, at(2, 15, 30), 64);
+  const advice = analyzeBasal({ points: pts, boluses: mealBoluses(7), basalDose: 22, nowMs: NOW });
+  assert.equal(advice.status, "reduce");
+  assert.equal(advice.proposedDose, 20);
+});
+
+test("3 jours d'observation : à 60 h, toujours pas de conclusion", () => {
+  const advice = analyzeBasal({
+    points: curve(7, flat(160)),
+    boluses: mealBoluses(7),
+    basalDose: 20,
+    basalChangedAtMs: NOW - 60 * HOUR,
+    nowMs: NOW,
+  });
+  assert.equal(advice.status, "observing");
+  assert.match(advice.reasons[0], /3 jours/);
+});
+
+test("hypos à jeun qui continuent plus de 24 h après la baisse → marche suivante sans attendre", () => {
+  // Lente baissée il y a 40 h. Deux hypos à jeun, 28 h et 32 h après
+  // (minuit et 4 h du matin, dernier bolus à 19 h 30).
+  const changed = NOW - 40 * HOUR;
+  let pts = curve(7, flat(115));
+  pts = withHypo(pts, changed + 28 * HOUR, 62);
+  pts = withHypo(pts, changed + 32 * HOUR, 64);
+  const advice = analyzeBasal({
+    points: pts,
+    boluses: mealBoluses(7),
+    basalDose: 20,
+    basalChangedAtMs: changed,
+    nowMs: NOW,
+  });
+  assert.equal(advice.status, "reduce");
+  assert.equal(advice.proposedDose, 18);
+  assert.match(advice.reasons[0], /plus de 24 h après ton dernier changement/);
+});
+
+test("une seule hypo légère après la baisse → on continue d'observer", () => {
+  const changed = NOW - 40 * HOUR;
+  const pts = withHypo(curve(7, flat(115)), changed + 30 * HOUR, 64);
+  const advice = analyzeBasal({
+    points: pts,
+    boluses: mealBoluses(7),
+    basalDose: 20,
+    basalChangedAtMs: changed,
+    nowMs: NOW,
+  });
+  assert.equal(advice.status, "observing");
+});
+
+test("une hypo sévère à jeun plus de 24 h après la baisse suffit", () => {
+  const changed = NOW - 40 * HOUR;
+  const pts = withHypo(curve(7, flat(115)), changed + 30 * HOUR, 50);
+  const advice = analyzeBasal({
+    points: pts,
+    boluses: mealBoluses(7),
+    basalDose: 20,
+    basalChangedAtMs: changed,
+    nowMs: NOW,
+  });
+  assert.equal(advice.status, "reduce");
+  assert.equal(advice.proposedDose, 18);
 });
 
 test("assessActivityLoad écarte le jour en cours et exige un vrai écart", () => {

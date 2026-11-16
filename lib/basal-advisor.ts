@@ -71,8 +71,19 @@ export const LOGGING_ACTIVE_WINDOW_H = 30;
 export const RECENT_WINDOW_DAYS = 3;
 /** Fenêtre longue (jours). */
 export const LONG_WINDOW_DAYS = 7;
-/** Après un changement de lente, on attend avant de conclure (heures). */
-export const OBSERVATION_AFTER_CHANGE_H = 48;
+/**
+ * Après un changement de lente, on attend avant de conclure (heures).
+ * 3 jours depuis le 16/11/2026 (2 avant) : une lente met 2 à 3 jours à
+ * donner son plein effet, et un jugement rendu trop tôt empile les
+ * changements.
+ */
+export const OBSERVATION_AFTER_CHANGE_H = 72;
+/**
+ * Seule exception à l'observation : des hypos à jeun qui CONTINUENT plus de
+ * 24 h après le changement. Là on n'attend pas les 3 jours pour proposer la
+ * marche suivante — attendre, ce serait laisser les hypos se répéter.
+ */
+export const EARLY_STEP_AFTER_H = 24;
 /** Après un changement de lente, on attend avant de proposer une HAUSSE (jours). */
 export const INCREASE_AFTER_CHANGE_DAYS = 5;
 /** Couverture capteur minimale sur la fenêtre courte. */
@@ -80,12 +91,20 @@ export const MIN_SENSOR_COVERAGE = 0.5;
 /** Cadence nominale de l'archive (minutes entre deux points). */
 const ARCHIVE_CADENCE_MIN = 15;
 
-/** Pas standard de baisse (fraction de la dose). */
+/** Pas de baisse (fraction de la dose). */
 export const REDUCE_STEP = 0.1;
-/** Pas renforcé (hypos sévères ou très fréquentes). */
-export const REDUCE_STEP_STRONG = 0.2;
-/** Plafond absolu d'une baisse proposée en une fois (U). */
-export const REDUCE_MAX_UNITS = 4;
+/**
+ * Plafond absolu d'une baisse proposée en une fois (U).
+ *
+ * 2 U depuis le 16/11/2026. Avant, une hypo sévère déclenchait un pas
+ * « renforcé » de 20 %, jusqu'à 4 U : c'est ce qui a fait passer Ethan de
+ * 22 à 18 U d'un coup le 13/11. À 22 ses périodes à jeun descendaient, à 18
+ * elles remontaient légèrement — la bonne dose était entre les deux et n'a
+ * jamais été testée. On descend donc par marches de 2 U ; si les hypos à
+ * jeun continuent, la marche suivante arrive au bout de 24 h (cf.
+ * `EARLY_STEP_AFTER_H`) au lieu d'être prise d'avance.
+ */
+export const REDUCE_MAX_UNITS = 2;
 /** Une hausse proposée ne dépasse jamais 1 U. */
 export const INCREASE_UNITS = 1;
 
@@ -452,10 +471,9 @@ function plural(n: number, singular: string, pluralForm: string): string {
   return `${n} ${n > 1 ? pluralForm : singular}`;
 }
 
-/** Baisse proposée (U entières), bornée. */
-export function reductionUnits(dose: number, strong: boolean): number {
-  const step = strong ? REDUCE_STEP_STRONG : REDUCE_STEP;
-  const raw = Math.round(dose * step);
+/** Baisse proposée (U entières) : 10 % de la dose, entre 1 et 2 U. */
+export function reductionUnits(dose: number): number {
+  const raw = Math.round(dose * REDUCE_STEP);
   return Math.max(1, Math.min(REDUCE_MAX_UNITS, raw));
 }
 
@@ -521,11 +539,21 @@ export function analyzeBasal(input: BasalAdvisorInput): BasalAdvice {
   }
 
   // ── Changement récent : on observe, on ne conclut pas ──────────────────
-  if (changedAt !== undefined && nowMs - changedAt < OBSERVATION_AFTER_CHANGE_H * HOUR_MS) {
+  const observing =
+    changedAt !== undefined && nowMs - changedAt < OBSERVATION_AFTER_CHANGE_H * HOUR_MS;
+  // Hypos à jeun survenues plus de 24 h après le changement : la nouvelle
+  // dose a eu le temps d'agir et ça descend encore.
+  const lateFasting =
+    changedAt === undefined
+      ? []
+      : recentFasting.filter((e) => e.startMs >= changedAt + EARLY_STEP_AFTER_H * HOUR_MS);
+  const hyposPersist = lateFasting.length >= 2 || lateFasting.some((e) => e.severe);
+
+  if (observing && changedAt !== undefined && !hyposPersist) {
     const hours = Math.round((nowMs - changedAt) / HOUR_MS);
     const since = hours < 1 ? "il y a moins d'une heure" : `il y a ${hours} h`;
     const reasons = [
-      `Tu as changé ta lente ${since}. Une lente met environ 2 jours à donner son plein effet : je ne conclus rien avant.`,
+      `Tu as changé ta lente ${since}. Une lente met 2 à 3 jours à donner son plein effet : je ne conclus rien avant 3 jours, sauf si des hypos à jeun continuent.`,
     ];
     if (recent.length > 0) {
       reasons.push(
@@ -561,13 +589,18 @@ export function analyzeBasal(input: BasalAdvisorInput): BasalAdvice {
   const ruleFastingLong = longFasting.length >= 3 && distinctDays(longFasting) >= 3;
   const ruleDiffuse = recent.length >= 4 && distinctDays(recent) >= 2 && blocks.size >= 3;
 
-  if (ruleFastingRecent || ruleFastingLong || ruleDiffuse) {
-    const strong = recentSevereFasting.length >= 1 || recentFasting.length >= 4;
-    const units = reductionUnits(dose, strong);
+  if (ruleFastingRecent || ruleFastingLong || ruleDiffuse || (observing && hyposPersist)) {
+    const units = reductionUnits(dose);
     const proposed = Math.max(0, dose - units);
     const reasons: string[] = [];
 
-    if (ruleFastingRecent || ruleFastingLong) {
+    if (observing && hyposPersist) {
+      reasons.push(
+        `${plural(lateFasting.length, "hypo", "hypos")} sans insuline rapide active plus de 24 h après ton dernier changement de lente : la nouvelle dose est encore trop forte. Marche suivante sans attendre les 3 jours.`,
+      );
+    }
+
+    if (!(observing && hyposPersist) && (ruleFastingRecent || ruleFastingLong)) {
       const list = ruleFastingRecent ? recentFasting : longFasting;
       const span = ruleFastingRecent ? "3 derniers jours" : "7 derniers jours";
       reasons.push(
@@ -601,7 +634,7 @@ export function analyzeBasal(input: BasalAdvisorInput): BasalAdvice {
       reasons,
       followUp: activity?.elevated
         ? "Quand ton activité redescend, tes glycémies du matin vont remonter : je te proposerai de revenir à ta dose habituelle."
-        : "Je refais le point 2 jours après le changement. Si tes matins montent au-dessus de 150 sans hypo, je te proposerai de remonter.",
+        : "Je descends par marches de 2 U au plus. Je refais le point 3 jours après le changement — plus tôt seulement si des hypos à jeun continuent. Si tes matins montent au-dessus de 150 sans hypo, je te proposerai de remonter.",
     };
   }
 
