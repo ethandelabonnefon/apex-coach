@@ -4,6 +4,7 @@ import {
   assessMealTest,
   buildProtocol,
   findFastingWindows,
+  summarizeSinceChange,
   type FastingWindow,
   type ProtocolPoint,
 } from "./protocol";
@@ -346,4 +347,94 @@ test("chaque motif d'écart est annoncé avant l'injection", () => {
 test("correction seule ou saisie libre → pas concerné", () => {
   assert.equal(assessMealTest({ ...meal, carbsGrams: 0 }), null);
   assert.equal(assessMealTest({ ...meal, mealType: "other" }), null);
+});
+
+// ───────────────────────────────────────────────────────────────────────
+// Pendant les 3 jours d'observation : l'app dit ce qui se passe
+// ───────────────────────────────────────────────────────────────────────
+
+test("à 60 h après un changement : toujours en observation (3 jours, plus 2)", () => {
+  const p = buildProtocol({ ...base, windows: [], slots: ALL_SLOTS, basalChangedAtMs: NOW - 60 * HOUR });
+  assert.equal(p.steps[0].status, "observing");
+  assert.match(p.steps[0].headline, /3 jours/);
+  assert.match(p.steps[0].nextAction ?? "", /ne change ni la lente ni les ratios/);
+  assert.match(p.steps[0].nextAction ?? "", /attends 2 h avant une autre correction/);
+});
+
+test("observation : souvent haut mais stable à jeun → « ça vient des repas, pas de la lente »", () => {
+  const p = buildProtocol({
+    ...base,
+    windows: [win(2, "stable"), win(1, "falls")],
+    slots: ALL_SLOTS,
+    basalChangedAtMs: NOW - 60 * HOUR,
+    sinceChange: { hours: 60, pctAbove180: 42, pctBelow70: 0 },
+  });
+  const text = p.steps[0].evidence.join(" ");
+  assert.match(text, /42 % du temps au-dessus de 180, 0 % sous 70/);
+  assert.match(text, /À jeun depuis le changement/);
+  assert.match(text, /ça vient des repas ou des corrections, pas de la lente/);
+});
+
+test("observation : ça monte à jeun → « la nouvelle dose est peut-être trop basse »", () => {
+  const p = buildProtocol({
+    ...base,
+    windows: [win(2, "rises"), win(1, "rises")],
+    slots: ALL_SLOTS,
+    basalChangedAtMs: NOW - 60 * HOUR,
+    sinceChange: { hours: 60, pctAbove180: 50, pctBelow70: 0 },
+  });
+  assert.match(p.steps[0].evidence.join(" "), /peut-être trop basse/);
+});
+
+test("observation : les ratios en attente disent quoi faire en attendant", () => {
+  const p = buildProtocol({ ...base, windows: [], slots: ALL_SLOTS, basalChangedAtMs: NOW - 10 * HOUR });
+  for (const s of p.steps.slice(1)) {
+    assert.equal(s.status, "waiting");
+    assert.match(s.nextAction ?? "", /Garde ce ratio pour l'instant/);
+  }
+});
+
+test("hypos à jeun qui continuent pendant l'observation → l'étape passe à « à ajuster »", () => {
+  const advice = {
+    status: "reduce",
+    currentDose: 20,
+    proposedDose: 18,
+    headline: "Baisse ta lente de 2 U (20 → 18 U)",
+    reasons: ["2 hypos sans insuline rapide active plus de 24 h après ton dernier changement de lente."],
+    followUp: null,
+    evidence: {} as BasalAdvice["evidence"],
+    activity: null,
+  } as BasalAdvice;
+  const p = buildProtocol({
+    ...base,
+    basalAdvice: advice,
+    windows: [],
+    slots: ALL_SLOTS,
+    basalChangedAtMs: NOW - 40 * HOUR,
+  });
+  assert.equal(p.steps[0].status, "adjust");
+  assert.match(p.steps[0].headline, /20 → 18 U/);
+});
+
+test("summarizeSinceChange : pourcentages depuis le changement, rien si trop peu de mesures", () => {
+  const changed = NOW - 10 * HOUR;
+  const pts = Array.from({ length: 40 }, (_, i) => ({
+    t: changed + i * 15 * 60_000,
+    value: i < 20 ? 200 : i < 30 ? 120 : 65,
+  }));
+  const s = summarizeSinceChange(pts, changed, NOW);
+  assert.deepEqual(s, { hours: 10, pctAbove180: 50, pctBelow70: 25 });
+  assert.equal(summarizeSinceChange(pts.slice(0, 10), changed, NOW), null);
+  assert.equal(summarizeSinceChange(pts, undefined, NOW), null);
+});
+
+test("observation : ça descend à jeun avec des hypos → annonce la marche suivante", () => {
+  const p = buildProtocol({
+    ...base,
+    windows: [win(2, "falls"), win(1, "falls")],
+    slots: ALL_SLOTS,
+    basalChangedAtMs: NOW - 60 * HOUR,
+    sinceChange: { hours: 60, pctAbove180: 5, pctBelow70: 12 },
+  });
+  assert.match(p.steps[0].evidence.join(" "), /descend encore/);
 });

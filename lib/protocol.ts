@@ -57,8 +57,17 @@ export const FASTING_START_MIN = 80;
 export const FASTING_START_MAX = 220;
 /** Fenêtres stables, sur autant de jours distincts, pour valider la lente. */
 export const BASAL_WINDOWS_TO_VALIDATE = 3;
-/** Après un changement de lente, on attend avant de juger (h). */
-export const BASAL_SETTLE_HOURS = 48;
+/**
+ * Après un changement de lente, on attend avant de juger (h). 3 jours,
+ * aligné sur `OBSERVATION_AFTER_CHANGE_H` de l'analyse de la lente.
+ */
+export const BASAL_SETTLE_HOURS = 72;
+/**
+ * Les périodes à jeun comptent comme preuves à partir de ce délai (h) : au
+ * 3e jour la nouvelle dose agit déjà, la mesure est valable même si le
+ * verdict attend la fin des 3 jours.
+ */
+export const BASAL_WINDOWS_FROM_HOURS = 48;
 
 /** Repas propres nécessaires pour valider un ratio. */
 export const MEALS_TO_VALIDATE = 5;
@@ -323,8 +332,80 @@ export interface BuildProtocolInput {
   slots: SlotAnalysis[];
   basalChangedAtMs?: number;
   nowMs: number;
+  /** Où en est la glycémie depuis le changement (cf. `summarizeSinceChange`). */
+  sinceChange?: SinceChange | null;
 }
 
+/** Temps passé haut et bas depuis le dernier changement de lente. */
+export interface SinceChange {
+  hours: number;
+  pctAbove180: number;
+  pctBelow70: number;
+}
+
+/**
+ * Résume la courbe depuis le changement de lente. `null` s'il y a trop peu
+ * de mesures pour qu'un pourcentage veuille dire quelque chose (< 6 h).
+ */
+export function summarizeSinceChange(
+  points: { t: number; value: number }[],
+  changedAtMs: number | undefined,
+  nowMs: number,
+): SinceChange | null {
+  if (changedAtMs === undefined || !Number.isFinite(changedAtMs)) return null;
+  const v = points.filter((p) => p.t >= changedAtMs && p.t <= nowMs).map((p) => p.value);
+  if (v.length < 24) return null;
+  const pct = (f: (x: number) => boolean) => Math.round((v.filter(f).length / v.length) * 100);
+  return {
+    hours: Math.round((nowMs - changedAtMs) / HOUR_MS),
+    pctAbove180: pct((x) => x > 180),
+    pctBelow70: pct((x) => x < 70),
+  };
+}
+
+/**
+ * Ce que l'app dit pendant les 3 jours d'observation. Avant le 16/11/2026
+ * elle affichait « en attente » et rien d'autre : Ethan est resté seul
+ * avec 42 % de son temps au-dessus de 180, sans savoir si ça venait de la
+ * lente ou des repas, et il a remonté sa dose de 4 U au bout de 2 jours.
+ */
+function observingEvidence(input: BuildProtocolInput): string[] {
+  const lines = [
+    "Une lente met deux à trois jours à donner son plein effet. Ce qui est mesuré avant ne juge pas encore la nouvelle dose.",
+  ];
+  const sc = input.sinceChange;
+  if (sc) {
+    lines.push(
+      `Depuis le changement (${sc.hours} h) : ${sc.pctAbove180} % du temps au-dessus de 180, ${sc.pctBelow70} % sous 70.`,
+    );
+  }
+  const early = input.windows;
+  if (early.length > 0) {
+    const shown = early
+      .slice(-3)
+      .map((w) => `${w.startGlucose} → ${w.endGlucose} (${BLOCK_LABELS[w.block]})`)
+      .join(", ");
+    lines.push(`À jeun depuis le changement, sans repas ni rapide : ${shown}.`);
+    const rises = early.filter((w) => w.verdict === "rises").length;
+    const falls = early.filter((w) => w.verdict === "falls").length;
+    if (rises > 0 && falls === 0) {
+      lines.push(
+        "À jeun ta glycémie monte : la nouvelle dose est peut-être trop basse. On le saura au bout des 3 jours.",
+      );
+    } else if (rises === 0 && (sc?.pctAbove180 ?? 0) >= 30) {
+      // Le temps passé haut domine : c'est la question que le patient se
+      // pose (« ma lente ne fait plus effet ? »), on y répond d'abord.
+      lines.push(
+        "Tu es souvent haut, mais à jeun ta glycémie ne monte pas : ça vient des repas ou des corrections, pas de la lente.",
+      );
+    } else if (falls > 0 && rises === 0 && (sc?.pctBelow70 ?? 0) >= 4) {
+      lines.push(
+        "À jeun ta glycémie descend encore. Si des hypos à jeun continuent, je proposerai la marche suivante sans attendre.",
+      );
+    }
+  }
+  return lines;
+}
 function buildBasalStep(input: BuildProtocolInput): ProtocolStep {
   const { windows, basalAdvice, basalChangedAtMs, nowMs, basalDose } = input;
   const label = `Lente · ${basalDose} U`;
@@ -334,9 +415,14 @@ function buildBasalStep(input: BuildProtocolInput): ProtocolStep {
     ? windows.filter(
         (w) =>
           basalChangedAtMs === undefined ||
-          w.startMs >= basalChangedAtMs + BASAL_SETTLE_HOURS * HOUR_MS,
+          w.startMs >= basalChangedAtMs + BASAL_WINDOWS_FROM_HOURS * HOUR_MS,
       )
     : [];
+  // L'analyse des hypos peut conclure pendant l'observation : des hypos à
+  // jeun qui continuent appellent la marche suivante sans attendre.
+  const adviceActionable =
+    basalAdvice !== null &&
+    (basalAdvice.status === "reduce" || basalAdvice.status === "increase");
   const stable = usable.filter((w) => w.verdict === "stable");
   const falls = usable.filter((w) => w.verdict === "falls");
   const rises = usable.filter((w) => w.verdict === "rises");
@@ -356,31 +442,30 @@ function buildBasalStep(input: BuildProtocolInput): ProtocolStep {
     );
   }
 
-  if (!settled) {
+  if (!settled && !adviceActionable) {
     const hours = Math.max(1, Math.round((nowMs - (basalChangedAtMs as number)) / HOUR_MS));
     return {
       key: "basal",
       label,
       status: "observing",
-      headline: `Changée il y a ${hours} h : je juge à partir de 48 h`,
-      evidence: [
-        "Une lente met environ deux jours à donner son plein effet. Tout ce qui est mesuré avant ne prouve rien sur la nouvelle dose.",
-      ],
-      nextAction: "Rien à faire : garde cette dose et note tes injections comme d'habitude.",
+      headline: `Changée il y a ${hours} h : je juge au bout de 3 jours`,
+      evidence: observingEvidence(input),
+      nextAction:
+        "D'ici là, ne change ni la lente ni les ratios : deux réglages modifiés ensemble, on ne sait plus lequel a marché. Si tu es haut, corrige avec la dose que l'app propose, pas plus, et attends 2 h avant une autre correction.",
       progress: { have: 0, need: BASAL_WINDOWS_TO_VALIDATE },
     };
   }
 
   // L'analyse des hypos (basal-advisor) prime : elle voit ce que les
   // fenêtres à jeun ne voient pas (hypos à toute heure pendant les repas).
-  if (basalAdvice && (basalAdvice.status === "reduce" || basalAdvice.status === "increase")) {
+  if (basalAdvice && adviceActionable) {
     return {
       key: "basal",
       label,
       status: "adjust",
       headline: basalAdvice.headline,
       evidence: [...basalAdvice.reasons, ...evidence],
-      nextAction: "Valide le changement dans le bilan automatique, puis laisse passer 48 h.",
+      nextAction: "Valide le changement dans le bilan automatique, puis laisse passer 3 jours.",
       progress,
     };
   }
@@ -393,7 +478,7 @@ function buildBasalStep(input: BuildProtocolInput): ProtocolStep {
       headline: "Trop forte : ta glycémie descend à jeun",
       evidence,
       nextAction:
-        "Baisse-la de 1 à 2 U (10 %) dans Réglages, puis laisse passer 48 h avant de rejuger.",
+        "Baisse-la de 2 U au plus dans Réglages, puis laisse passer 3 jours avant de rejuger.",
       progress,
     };
   }
@@ -404,7 +489,7 @@ function buildBasalStep(input: BuildProtocolInput): ProtocolStep {
       status: "adjust",
       headline: "Trop faible : ta glycémie monte à jeun",
       evidence,
-      nextAction: "Monte-la de 1 U dans Réglages, puis laisse passer 48 h avant de rejuger.",
+      nextAction: "Monte-la de 1 U dans Réglages, puis laisse passer 3 jours avant de rejuger.",
       progress,
     };
   }
@@ -488,7 +573,8 @@ function buildSlotStep(
         "Un ratio réglé sur une lente fausse compense l'erreur du fond. On le juge une fois la lente stabilisée.",
         ...evidence,
       ],
-      nextAction: null,
+      nextAction:
+        "Garde ce ratio pour l'instant et note tes repas comme d'habitude : ils compteront dès que la lente sera jugée.",
       progress,
     };
   }

@@ -24,7 +24,13 @@ import { deviceTimeZone } from "@/lib/local-time";
 import { Button } from "@/components/ui/Button";
 import { analyzeBasal, buildBasalInputs, type BasalAdvice, type DailyStrain } from "@/lib/basal-advisor";
 import { assessGoal, DEFAULT_A1C_GOAL, type GoalAssessment } from "@/lib/glycemic-goal";
-import { buildFastingEvents, buildProtocol, findFastingWindows, type Protocol } from "@/lib/protocol";
+import {
+  buildFastingEvents,
+  buildProtocol,
+  findFastingWindows,
+  summarizeSinceChange,
+  type Protocol,
+} from "@/lib/protocol";
 import ProtocolPanel from "@/components/diabete/ProtocolPanel";
 import {
   analyzeAllSlots,
@@ -293,6 +299,7 @@ export default function DecisionBoard() {
       slots,
       basalChangedAtMs,
       nowMs,
+      sinceChange: summarizeSinceChange(points, basalChangedAtMs, nowMs),
     });
   }, [points, slots, insulinLogs, carbEntries, profile.basalDose, basal, basalChangedAtMs, nowMs]);
 

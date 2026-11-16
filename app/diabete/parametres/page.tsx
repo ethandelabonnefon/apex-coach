@@ -16,6 +16,7 @@ import { StoreBackupPanel } from "@/components/diabete/StoreBackupPanel";
 import { Badge } from "@/components/ui/Badge";
 import WhoopConnection from "@/components/whoop/WhoopConnection";
 import DeviceSettings from "@/components/diabete/DeviceSettings";
+import { REDUCE_MAX_UNITS as BASAL_MAX_STEP_U } from "@/lib/basal-advisor";
 import {
   Check,
   ChevronRight,
@@ -222,6 +223,23 @@ export default function DiabeteParametresPage() {
   const commitBasal = () => {
     const parsed = parseFrenchNumber(basalDraft);
     if (parsed >= 0 && parsed <= 100 && activeProfile) {
+      // Garde-fou (16/11/2026) : la lente se règle par marches de 2 U au
+      // plus. Un saut plus grand reste possible, mais pas par mégarde.
+      const current = activeProfile.basalDose ?? userProfile.basalDose;
+      const next = Math.round(parsed * 2) / 2;
+      const jump = Math.abs(next - current);
+      if (jump > BASAL_MAX_STEP_U) {
+        const ok = confirm(
+          `Tu passes ta lente de ${formatU(current, 1)} U à ${formatU(next, 1)} U : ${formatU(jump, 1)} U d'un coup.\n\n` +
+            `L'app conseille des marches de ${BASAL_MAX_STEP_U} U au plus, puis 3 jours d'observation : ` +
+            "avec un saut plus grand, on ne sait pas si la bonne dose était entre les deux.\n\n" +
+            "Appliquer quand même ?",
+        );
+        if (!ok) {
+          setEditingBasal(false);
+          return;
+        }
+      }
       updateRatioProfile(activeProfile.id, { basalDose: Math.round(parsed * 2) / 2 });
       // Sync aussi UserProfile pour la cohérence (la route /profil lit userProfile.basalDose)
       updateUserProfile({ basalDose: Math.round(parsed * 2) / 2 });
