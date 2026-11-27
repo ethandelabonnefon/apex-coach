@@ -5,6 +5,7 @@ import { USER_PROFILE, DIABETES_CONFIG, DIABETES_PROFILES_DEFAULT } from './cons
 import type { UserProfile, DiabetesConfig, InsulinLog, Meal, GlucoseReading, CompletedExercise, CompletedRunningSession, RatioProfile, SplitDoseReminder, HypoEvent, CarbEntry, DeclaredSportSession } from '@/types';
 import type { NightPredictionRecord } from '@/lib/night-calibration';
 import { upsertNightLog, type NightReview } from '@/lib/night-review';
+import { mergeLenteDays, upsertDay, type LenteDay } from '@/lib/lente-reminder/decide';
 import { computeRatioStamps, hasNewRatioStamps } from '@/lib/dose-validation';
 import { syncInsulinRatios } from '@/lib/ratio-sync';
 
@@ -110,6 +111,13 @@ interface AppState {
   upsertNightPredictionLog: (record: NightPredictionRecord) => void;
   nightReviews: NightReview[];
   setNightReview: (night: string, counted: boolean) => void;
+
+  // Rappel de la lente (nov. 2026) — une entrée par soir. Copie du journal
+  // serveur (KV "lente:checkins"), qui fait foi. Volontairement HORS de
+  // insulinLogs : la lente n'est pas un bolus (cf. lib/lente-reminder/decide.ts).
+  basalCheckins: LenteDay[];
+  setBasalCheckin: (day: LenteDay) => void;
+  mergeBasalCheckins: (server: LenteDay[]) => void;
 
   // Nutrition
   meals: Meal[];
@@ -492,6 +500,11 @@ export const useStore = create<AppState>()(
         set((s) => ({
           nightReviews: [{ night, counted }, ...s.nightReviews.filter((r) => r.night !== night)],
         })),
+      basalCheckins: [],
+      setBasalCheckin: (day) =>
+        set((s) => ({ basalCheckins: upsertDay(s.basalCheckins ?? [], day) })),
+      mergeBasalCheckins: (server) =>
+        set((s) => ({ basalCheckins: mergeLenteDays(s.basalCheckins ?? [], server) })),
       removeHypoEvent: (id) => set((s) => ({
         hypoEvents: s.hypoEvents.filter((e) => e.id !== id),
       })),

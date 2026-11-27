@@ -67,6 +67,7 @@ export type GlucoseAlertPayload = {
     | "meal-confirm"
     | "post-session"
     | "basal"
+    | "lente"
     | "sensor"
     | "test";
   title: string;
@@ -75,6 +76,9 @@ export type GlucoseAlertPayload = {
   url?: string;
   /** Tag pour deduplication côté SW (ex: "split-<id>"). */
   tag?: string;
+  /** Rappel de la lente : soir concerné (jour local `YYYY-MM-DD`), renvoyé
+   * par le service worker quand Ethan répond depuis la notification. */
+  date?: string;
 };
 
 /**
