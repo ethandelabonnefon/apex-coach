@@ -30,6 +30,7 @@ import { Badge } from "@/components/ui/Badge";
 import { useGlucose } from "@/hooks/useGlucose";
 import GlucoseWidget from "@/components/glucose/GlucoseWidget";
 import ForgottenInjection from "@/components/diabete/ForgottenInjection";
+import LenteCheckCard from "@/components/diabete/LenteCheckCard";
 import { lateFatLoad } from "@/lib/fat-coverage";
 import GlucoseChart from "@/components/glucose/GlucoseChart";
 import CarbEntryLogger from "@/components/glucose/CarbEntryLogger";
@@ -2296,6 +2297,9 @@ export default function DiabetePage() {
           dose, plan de nuit. Ces cartes ne s'affichent que quand elles
           ont quelque chose à dire — la plupart du temps, il n'y a rien
           entre les glucides et la courbe. */}
+
+      {/* ── RAPPEL DE LA LENTE (à partir de 20 h, ou depuis la notification) ── */}
+      <LenteCheckCard />
 
       {/* ── HYPO LOGGER (Phase H — apparait si glycémie < 80) ──
           En soirée (20h-2h), c'est le Night Brain qui gère l'hypo dans le

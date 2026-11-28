@@ -19,6 +19,7 @@ import { PUSH_CONFIG } from "@/lib/push/config";
 import { checkGlucoseAndAlert } from "@/lib/push/alerts";
 import { checkRemindersAndAlert } from "@/lib/reminders/check";
 import { checkBasalAndAlert } from "@/lib/basal-watch/check";
+import { checkLenteAndRemind } from "@/lib/lente-reminder/check";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -78,9 +79,21 @@ export async function GET(req: NextRequest) {
     basalResult = { ok: false, action: "error", reason: msg };
   }
 
+  // 4. Rappel du soir « As-tu bien fait ta lente ? » (même cron, même
+  //    raison). 20 h à l'heure du téléphone, relances, « oubliée » à 23 h.
+  let lenteResult;
+  try {
+    lenteResult = await checkLenteAndRemind();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "unknown";
+    console.error("[cron/glucose-check] lente-reminder error:", msg);
+    lenteResult = { ok: false, action: "error", reason: msg };
+  }
+
   return NextResponse.json({
     glucose: glucoseResult,
     reminders: reminderResult,
     basal: basalResult,
+    lente: lenteResult,
   });
 }

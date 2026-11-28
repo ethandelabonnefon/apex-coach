@@ -41,6 +41,7 @@ export const BACKED_UP_KEYS = [
   "splitDoseReminders",
   "nightPredictionLogs",
   "nightReviews",
+  "basalCheckins",
   "manualDigestion",
   "completedWorkouts",
   "trainingLogs",

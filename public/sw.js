@@ -3,7 +3,8 @@
 // La liste ci-dessous ne doit contenir QUE des pages qui existent :
 // `cache.addAll` échoue en bloc si une seule adresse répond en erreur ou en
 // redirection, et le service worker ne s'installe alors pas du tout.
-const CACHE_NAME = "apex-coach-v7";
+// v8 : rappel de la lente (boutons Oui / Non sur la notification).
+const CACHE_NAME = "apex-coach-v8";
 
 const PRECACHE_URLS = [
   "/",
@@ -101,11 +102,13 @@ self.addEventListener("push", (event) => {
   const notifTag = payload.tag || payload.type || "apex-alert";
   // Un rappel qui ordonne une injection doit rester à l'écran jusqu'à ce
   // qu'Ethan y touche — il est fait pour être reçu poche fermée.
+  const isLente = payload.type === "lente";
   const isUrgent =
     payload.type === "hypo" ||
     payload.type === "hypo-soon" ||
     payload.type === "split" ||
-    payload.type === "post-session";
+    payload.type === "post-session" ||
+    isLente;
   const options = {
     body: payload.body || "",
     icon: "/icons/icon-192x192.png",
@@ -122,8 +125,18 @@ self.addEventListener("push", (event) => {
       url: payload.url || "/diabete",
       type: payload.type,
       value: payload.value,
+      date: payload.date,
     },
   };
+  // Rappel de la lente : boutons Oui / Non là où le système les affiche
+  // (Android, ordinateur). iOS ne les montre pas : le tap ouvre alors la
+  // carte de réponse dans l'app (url ?lente=<date>).
+  if (isLente && payload.date) {
+    options.actions = [
+      { action: "lente-yes", title: "Oui" },
+      { action: "lente-no", title: "Non" },
+    ];
+  }
 
   event.waitUntil(self.registration.showNotification(title, options));
 });
@@ -131,7 +144,29 @@ self.addEventListener("push", (event) => {
 // Au tap sur la notif : on focus (ou ouvre) la page indiquée.
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const targetUrl = event.notification.data?.url || "/diabete";
+  const data = event.notification.data || {};
+
+  // Réponse directe depuis la notification (boutons Oui / Non).
+  if (data.type === "lente" && data.date && (event.action === "lente-yes" || event.action === "lente-no")) {
+    const answer = event.action === "lente-yes" ? "yes" : "no";
+    event.waitUntil(
+      fetch("/api/lente", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ date: data.date, answer, via: "notification" }),
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error("http " + res.status);
+        })
+        .catch(() =>
+          // Réseau absent : on ouvre la carte pour répondre dans l'app.
+          self.clients.openWindow ? self.clients.openWindow(data.url || "/diabete") : undefined,
+        ),
+    );
+    return;
+  }
+
+  const targetUrl = data.url || "/diabete";
 
   event.waitUntil(
     self.clients
