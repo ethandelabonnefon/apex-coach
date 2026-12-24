@@ -31,7 +31,13 @@ import { useGlucose } from "@/hooks/useGlucose";
 import GlucoseWidget from "@/components/glucose/GlucoseWidget";
 import ForgottenInjection from "@/components/diabete/ForgottenInjection";
 import LenteCheckCard from "@/components/diabete/LenteCheckCard";
-import { lateFatLoad } from "@/lib/fat-coverage";
+import {
+  lateFatLoad,
+  lateCarbEquivalentGrams,
+  nightBumpUnits,
+  NIGHT_BUMP_FROM_MG_DL,
+  DEFAULT_NIGHT_COVERAGE,
+} from "@/lib/fat-coverage";
 import GlucoseChart from "@/components/glucose/GlucoseChart";
 import CarbEntryLogger from "@/components/glucose/CarbEntryLogger";
 import { CarbsOnBoardTile } from "@/components/glucose/CarbsOnBoardTile";
@@ -985,6 +991,10 @@ export default function DiabetePage() {
         units: bolusResult.splitDose.later,
         triggerAt: triggerAt.toISOString(),
         createdAt: new Date().toISOString(),
+        // Mémorisé ici parce que la montée de dose mesurée (+1 U si tu es
+        // au-dessus de 150 à l'heure de piquer) n'a été mesurée que sur
+        // le barème kcal, pas sur le barème lipides.
+        coverageDriver: bolusResult.splitDose.driver,
         status: 'pending',
       };
       addSplitDoseReminder(reminder);
@@ -1248,30 +1258,111 @@ export default function DiabetePage() {
   function handleConfirmSplitDose(reminder: SplitDoseReminder) {
     const isAppoint = (reminder.kind ?? "split") === "post-session";
 
+    // Décembre 2026 — la 2ᵉ dose est REVÉRIFIÉE ici, au moment de la faire,
+    // dans les deux sens : elle peut monter, puis elle peut être réduite.
+    //
+    // D'abord l'unité en plus, quand la glycémie du moment dit déjà que la
+    // nuit dérape. Mesuré : les calories du repas ne prédisent PAS le
+    // dérapage (rho +0,23, p = 0,20), la glycémie à T+3 h 15 si
+    // (rho +0,66, p < 0,001). Voir `nightBumpUnits`. Le plafond réglé par
+    // l'utilisateur reste le dernier mot sur cette montée.
+    const bump = isAppoint
+      ? 0
+      : nightBumpUnits({
+          glucose: liveValueForBolus ?? currentGlucose,
+          glucoseAgeMin: liveGlucoseAgeMin,
+          driver: reminder.coverageDriver ?? "fat",
+        });
+    const nightCap = diabetesConfig.nightCoverage?.capU ?? DEFAULT_NIGHT_COVERAGE.capU;
+    const asked = bump > 0
+      ? Math.min(reminder.units + bump, Math.max(reminder.units, nightCap))
+      : reminder.units;
+
+    // Puis le plafond prédictif. La dose a été calculée 3 h 15 plus tôt,
+    // depuis le repas seul, et la couverture de nuit propose des montants
+    // nettement plus gros qu'avant (jusqu'à 4 U). Le rejeu sur 61 nuits dit
+    // que cette règle coupe les hypers mais fait descendre plus souvent
+    // sous 80 — c'est ce plafond-là qui rattrape, avec la glycémie réelle
+    // du moment plutôt qu'une prévision faite au dîner. Sans mesure capteur
+    // fraîche il ne plafonne pas : il le dit, et la dose passe inchangée.
+    const capped = capDoseByPrediction(asked, {
+      currentGlucose: liveValueForBolus ?? currentGlucose,
+      glucoseAgeMin: liveGlucoseAgeMin,
+      insulinLogs,
+      carbEntries,
+      // Les glucides que cette dose dit encore à venir. Sans eux le
+      // plafond simule avec le modèle standard (digestion finie à
+      // 195 min) et annulait 48 des 52 doses de l'archive, dont les 19
+      // grosses nuits — cf. `lateCarbEquivalentGrams`. Le repas lui-même
+      // est déjà dans `carbEntries` : on n'ajoute QUE l'excédent tardif
+      // que ce modèle ne compte pas.
+      pendingMeal: {
+        carbsGrams: lateCarbEquivalentGrams(
+          asked,
+          diabetesConfig.ratios.dinner,
+        ),
+        fatGrams: 0,
+        proteinGrams: 0,
+        mealType: 'dinner',
+      },
+      isf: diabetesConfig.insulinSensitivityFactor,
+      ratios: diabetesConfig.ratios,
+      sport: recentExercise ?? undefined,
+      // Pas de plancher glucides : le plancher protège le bolus d'un repas
+      // qu'on est en train de manger. Ici il n'y en a pas, et l'empêcher de
+      // descendre à 0 viderait le garde-fou de son sens.
+      carbBolusUnits: 0,
+      nowMs: Date.now(),
+    });
+
+    const units = capped.units;
+
     // Confirmation native — même garde-fou que partout ailleurs sur une
     // dose : rien n'est jamais enregistré sur un seul tap.
-    if (
-      typeof window !== "undefined" &&
-      !window.confirm(
-        isAppoint
-          ? `Enregistrer ${reminder.units}U d'appoint post-séance ?`
-          : `Enregistrer ${reminder.units}U de 2e dose (couverture lipides) ?`,
-      )
-    ) {
+    const label = isAppoint
+      ? `Enregistrer ${units}U d'appoint post-séance ?`
+      : `Enregistrer ${units}U de 2e dose (couverture de nuit) ?`;
+    // La montée se dit avant le plafond : c'est l'information nouvelle,
+    // et si les deux jouent, il faut voir d'où part le chiffre final.
+    const bumpNote =
+      bump > 0
+        ? `Tu es à ${Math.round(liveValueForBolus ?? currentGlucose ?? 0)} mg/dL : au-dessus de ${NIGHT_BUMP_FROM_MG_DL}, la nuit dérape 5 fois sur 6. Dose montée de ${reminder.units}U à ${asked}U.\n\n`
+        : "";
+    const warning = capped.capped
+      ? `${bumpNote}Prédiction : ${asked}U feraient passer ta glycémie sous 80 cette nuit. Dose ramenée à ${units}U.\n\n`
+      : bumpNote;
+
+    if (units <= 0) {
+      if (
+        typeof window !== "undefined" &&
+        !window.confirm(
+          `${warning}Aucune unité retenue. Annuler cette 2e dose ?`,
+        )
+      ) {
+        return;
+      }
+      handleDismissSplitDose(reminder);
+      return;
+    }
+
+    if (typeof window !== "undefined" && !window.confirm(`${warning}${label}`)) {
       return;
     }
 
     const injectionId = crypto.randomUUID();
     addInsulinLog({
       id: injectionId,
-      units: reminder.units,
+      units,
       insulinType: profile.insulinRapid,
       mealType: 'other',
       carbsGrams: 0,
       glucoseBefore: liveValueForBolus ?? currentGlucose,
       notes: isAppoint
         ? `appoint post-séance${reminder.mealLabel ? ` (${reminder.mealLabel})` : ""}`
-        : 'split 2/2 (couverture lipides)',
+        // Le plafonnement est écrit dans la note : sans ça, une analyse
+        // ultérieure lirait « 2 U prévues, 2 U faites » là où la prédiction
+        // en a retiré deux.
+        : `split 2/2 (couverture de nuit)${bump > 0 ? ` · montée ${reminder.units}→${asked}U (glyc ${Math.round(liveValueForBolus ?? currentGlucose ?? 0)})` : ""}${capped.capped ? ` · plafonné ${asked}→${units}U` : ""}`,
       injectedAt: new Date(),
       // `isSplitDose` exclut l'injection de l'apprentissage par repas : ces
       // deux doses n'ont pas de glucides propres, les compter comme des
@@ -3214,13 +3305,29 @@ export default function DiabetePage() {
           {bolusResult.splitDose && (
             <div className="info mb-3">
               <div>
-                <b>Couverture des lipides · 2e injection</b>
+                {/* Deux barèmes peuvent produire cette 2ᵉ injection. Dire
+                    « 39 g de lipides → 3 U » quand ce sont les calories qui
+                    ont décidé, c'est donner une fausse explication — et
+                    pousser à régler le mauvais curseur en cas de problème. */}
+                <b>
+                  {bolusResult.splitDose.driver === "kcal"
+                    ? "Couverture de nuit · 2e injection"
+                    : "Couverture des lipides · 2e injection"}
+                </b>
                 <p>
-                  {fatGrams} g de lipides → <span className="num">{bolusResult.splitDose.later} U</span> dans{" "}
+                  {bolusResult.splitDose.driver === "kcal"
+                    ? `${Math.round(bolusResult.splitDose.kcal)} kcal au total`
+                    : `${fatGrams} g de lipides`}{" "}
+                  → <span className="num">{bolusResult.splitDose.later} U</span> dans{" "}
                   {Math.floor(bolusResult.splitDose.delayMinutes / 60)}h
                   {bolusResult.splitDose.delayMinutes % 60 > 0 ? String(bolusResult.splitDose.delayMinutes % 60).padStart(2, "0") : ""}{" "}
                   ({new Date(nowTick + bolusResult.splitDose.delayMinutes * 60_000).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}).
-                  Programmée au clic « Enregistrer ». Les protéines ne dosent rien.
+                  Programmée au clic « Enregistrer ».{" "}
+                  {bolusResult.splitDose.driver === "kcal"
+                    ? "Glucides, lipides et protéines comptent, par les calories."
+                    : "Les protéines ne dosent rien."}{" "}
+                  Au moment de la faire, elle monte d’1 U si tu es au-dessus
+                  de 150, et baisse si la prédiction ne la supporte pas.
                 </p>
               </div>
             </div>
@@ -3311,7 +3418,9 @@ export default function DiabetePage() {
             {/* Anciennement « FPU » : on montre la vraie 2e injection lipides. */}
             {bolusResult.splitDose && bolusResult.splitDose.later > 0 && (
               <div className="flex items-center justify-between gap-3">
-                <span className="text-text-secondary">Lipides · 2e injection différée</span>
+                <span className="text-text-secondary">
+                  {bolusResult.splitDose.driver === "kcal" ? "Nuit" : "Lipides"} · 2e injection différée
+                </span>
                 <span className="num">{bolusResult.splitDose.later} U</span>
               </div>
             )}
