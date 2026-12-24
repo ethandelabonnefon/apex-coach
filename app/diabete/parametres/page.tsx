@@ -9,6 +9,13 @@ import {
   FAT_COVERAGE_MIN_G,
   FAT_TIER_HIGH_G,
   FAT_TIER_VERY_HIGH_G,
+  DEFAULT_NIGHT_COVERAGE,
+  nightCoverageRawUnits,
+  normalizeKcalPerUnit,
+  NIGHT_KCAL_PER_UNIT_MIN,
+  NIGHT_KCAL_PER_UNIT_MAX,
+  NIGHT_CAP_MAX_U,
+  NIGHT_MIN_KCAL_MAX,
 } from "@/lib/fat-coverage";
 import { DIABETES_CONFIG } from "@/lib/constants";
 import type { InsulinRatio } from "@/types";
@@ -474,6 +481,57 @@ export default function DiabeteParametresPage() {
     updateDiabetesConfig({ fatCoverageTiers: { ...fatTiers, [key]: pct } });
   }
 
+  // ─── Couverture de nuit par les kcal (déc. 2026) ───────────────────
+  const night = diabetesConfig.nightCoverage ?? DEFAULT_NIGHT_COVERAGE;
+  const [nightError, setNightError] = useState<string | null>(null);
+
+  function handleNightChange(
+    key: "enabled" | "kcalPerUnit" | "capU" | "minKcal",
+    raw: string | boolean,
+  ) {
+    setNightError(null);
+    if (key === "enabled") {
+      updateDiabetesConfig({ nightCoverage: { ...night, enabled: Boolean(raw) } });
+      return;
+    }
+    if (typeof raw !== "string" || raw.trim() === "") return;
+    const n = Number(raw.replace(",", "."));
+    if (!Number.isFinite(n)) return;
+
+    // Chaque borne est un garde-fou, pas une coquetterie : une faute de
+    // frappe ici (un zéro oublié sur « calories par unité ») multiplierait
+    // la dose de nuit par dix.
+    if (key === "kcalPerUnit") {
+      if (normalizeKcalPerUnit(n) === null) {
+        setNightError(
+          `Les calories par unité doivent rester entre ${NIGHT_KCAL_PER_UNIT_MIN} et ${NIGHT_KCAL_PER_UNIT_MAX}.`,
+        );
+        return;
+      }
+      updateDiabetesConfig({ nightCoverage: { ...night, kcalPerUnit: Math.round(n) } });
+      return;
+    }
+    if (key === "capU") {
+      if (n < 0 || n > NIGHT_CAP_MAX_U) {
+        setNightError(`Le plafond doit rester entre 0 et ${NIGHT_CAP_MAX_U} U.`);
+        return;
+      }
+      updateDiabetesConfig({ nightCoverage: { ...night, capU: Math.round(n) } });
+      return;
+    }
+    if (n < 0 || n > NIGHT_MIN_KCAL_MAX) {
+      setNightError(`Le seuil doit rester entre 0 et ${NIGHT_MIN_KCAL_MAX} kcal.`);
+      return;
+    }
+    updateDiabetesConfig({ nightCoverage: { ...night, minKcal: Math.round(n) } });
+  }
+
+  /** Aperçu du barème, pour qu'un réglage ne soit jamais saisi à l'aveugle. */
+  function nightPreview(kcal: number): number {
+    const raw = nightCoverageRawUnits(kcal, night);
+    return Math.min(raw >= 0.5 ? Math.round(raw) : 0, Math.max(0, night.capU));
+  }
+
   const isfInternal = diabetesConfig.insulinSensitivityFactor;
 
   return (
@@ -780,6 +838,12 @@ export default function DiabeteParametresPage() {
           est gras. En dessous de {FAT_COVERAGE_MIN_G} g de lipides, aucune
           injection. Les protéines n’entrent pas dans ce calcul.
         </p>
+        <p className="text-[11px] text-warning leading-snug mb-4">
+          Au dîner, baisser ces paliers ne descend pas sous ce que réclame la
+          couverture de nuit ci-dessous — on garde le plus grand des deux. Pour
+          revenir à ces paliers seuls, coupe l’interrupteur de la section
+          suivante.
+        </p>
 
         <div className="space-y-2">
           {([
@@ -815,6 +879,87 @@ export default function DiabeteParametresPage() {
           Le palier haut vient de ton dîner du 9 septembre : 25 % de ton bolus
           glucides donnaient les 4 U qu&apos;il fallait. Les deux autres sont
           des estimations — ajuste-les selon ce que tu observes.
+        </p>
+      </section>
+
+      {/* ── Couverture de nuit par les kcal (déc. 2026) ──
+          Le barème lipides ci-dessus est aveugle à la taille du repas. Mesuré
+          sur 34 repas isolés : le besoin entre T+3h15 et T+10h est nul sous
+          60 g de glucides et monte à ~2 U au-delà de 120 g, et ce sont les
+          kcal qui le prédisent le mieux. Le rejeu sur 61 nuits dit que la
+          règle coupe les hypers ET fait descendre plus souvent sous 80 —
+          d'où l'interrupteur et le plafond, bien en vue. */}
+      <section className="panel mb-4">
+        <h2 className="text-base font-semibold text-text-primary mb-1">
+          Couverture de nuit
+        </h2>
+        <p className="text-xs text-text-tertiary leading-snug mb-4">
+          Pour les gros repas, la 2<sup>e</sup> injection se calcule sur les
+          calories du repas et non sur les seuls lipides. On garde le plus
+          grand des deux. La dose est revérifiée par la prédiction au moment
+          de la faire, et réduite si ta glycémie ne la permet pas.
+        </p>
+
+        <label className="flex items-center justify-between gap-3 bg-bg-secondary border border-border-default rounded-xl px-3 py-2.5 mb-2">
+          <span className="text-xs text-text-secondary">
+            Activer le calcul par calories
+          </span>
+          <input
+            type="checkbox"
+            checked={night.enabled}
+            onChange={(e) => handleNightChange("enabled", e.target.checked)}
+            className="w-5 h-5 shrink-0 accent-[var(--color-diabete)]"
+          />
+        </label>
+
+        <div className="space-y-2">
+          {([
+            ["kcalPerUnit", "Calories par unité", "kcal", 1],
+            ["capU", "Plafond de la 2ᵉ injection", "U", 1],
+            ["minKcal", "Rien en dessous de", "kcal", 50],
+          ] as const).map(([key, label, unit, step]) => (
+            <div
+              key={key}
+              className="flex items-center justify-between gap-3 bg-bg-secondary border border-border-default rounded-xl px-3 py-2.5"
+            >
+              <span className="text-xs text-text-secondary">{label}</span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  step={step}
+                  value={night[key]}
+                  onChange={(e) => handleNightChange(key, e.target.value)}
+                  disabled={!night.enabled}
+                  className="w-20 min-h-11 num text-base font-semibold text-center bg-bg-secondary border border-border-subtle rounded-lg text-text-primary disabled:opacity-40"
+                />
+                <span className="text-xs text-text-tertiary">{unit}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {nightError && <p className="mt-2 text-xs text-error">{nightError}</p>}
+
+        <div className="mt-3 rounded-xl border border-border-default bg-bg-secondary px-3 py-2.5">
+          <p className="label mb-1.5">Ce que ça donne</p>
+          <div className="space-y-0.5">
+            {[600, 1000, 1400, 1800].map((kcal) => (
+              <div key={kcal} className="flex justify-between text-[11px]">
+                <span className="text-text-tertiary num">{kcal} kcal</span>
+                <span className="text-text-secondary num">
+                  {nightPreview(kcal)} U
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <p className="mt-3 text-[11px] text-text-tertiary leading-snug">
+          Mesuré le 24 décembre sur tes repas. Rejoué sur 61 nuits : les nuits
+          au-dessus de 200 passent de 26 à 15, mais les passages sous 70
+          augmentent aussi. C&apos;est un compromis que tu as choisi — baisse
+          le plafond ou coupe l&apos;interrupteur si tu fais des hypos.
         </p>
       </section>
 

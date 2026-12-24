@@ -116,6 +116,23 @@ export interface DiabetesConfig {
    * entre deux ancrages mesurés, pas observés. Cf. le design du 10/09/2026.
    */
   fatCoverageTiers?: { moderate: number; high: number; veryHigh: number };
+  /**
+   * Couverture de nuit par les kcal (déc. 2026) : la 2ᵉ injection prend le
+   * plus grand du barème lipides ci-dessus et de `kcal/kcalPerUnit −
+   * offsetU`, plafonné à `capU`, éteinte sous `minKcal`.
+   *
+   * Optionnel — absent, les valeurs mesurées de `lib/fat-coverage.ts`
+   * (`DEFAULT_NIGHT_COVERAGE`) s'appliquent, donc aucune migration du store.
+   * `enabled: false` revient au barème lipides seul.
+   */
+  nightCoverage?: {
+    enabled: boolean;
+    kcalPerUnit: number;
+    offsetU: number;
+    capU: number;
+    minKcal: number;
+    minCarbGrams: number;
+  };
   knownPatterns: DiabetesPattern[];
   // Miroirs du profil actif (rétrocompat — Phase 5 à 9)
   ratios: { morning: number; lunch: number; snack: number; dinner: number };
@@ -216,6 +233,13 @@ export interface Reminder {
   mealLabel?: string;       // ex: "pâtes", "pizza"
   /** meal-confirm uniquement : glucides estimés au moment du bolus. */
   carbsEstimated?: number;
+  /**
+   * split uniquement : quel barème a produit `units`. Lu au moment de
+   * piquer pour savoir si la montée de dose mesurée sur la règle kcal
+   * s'applique (cf. `nightBumpUnits`). Absent sur les rappels créés
+   * avant décembre 2026 → traiter comme 'fat', donc pas de montée.
+   */
+  coverageDriver?: 'fat' | 'kcal';
   /** "pending" | "fired" | "dismissed" — pour ne pas re-tirer le rappel */
   status: 'pending' | 'fired' | 'dismissed';
 }

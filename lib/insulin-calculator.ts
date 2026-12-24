@@ -1,7 +1,7 @@
 import { DIABETES_CONFIG } from './constants';
 import type { DiabetesConfig, MealTime } from '@/types';
 import { preWorkoutReductionPct, type ExerciseSource } from './exercise-insulin-adjustment';
-import { computeFatCoverage, FAT_COVERAGE_MIN_G } from './fat-coverage';
+import { computeNightCoverage, FAT_COVERAGE_MIN_G } from './fat-coverage';
 
 // Le calibrage FPU (facteur 6, caps relatif et absolu) qui vivait ici a été
 // retiré en septembre 2026 : la 2ᵉ injection ne se calcule plus depuis les
@@ -107,6 +107,16 @@ export interface BolusResult {
     now: number;
     later: number;
     delayMinutes: number;
+    /**
+     * Lequel des deux barèmes a produit `later` : le barème lipides
+     * (sept. 2026) ou la couverture de nuit par les calories (déc. 2026).
+     * Exposé pour que l'UI explique la BONNE raison — sans ça elle
+     * annonçait « 39 g de lipides → 3 U » sur une dose décidée par les
+     * calories, ce qui envoie régler le mauvais curseur.
+     */
+    driver: "fat" | "kcal";
+    /** Calories du repas retenues par la couverture de nuit. */
+    kcal: number;
   };
 }
 
@@ -352,11 +362,22 @@ export function calculateBolus(
   //
   // Le FPU reste calculé plus haut : il alimente le badge de complexité
   // digestive et l'estimation de durée. Il informe, il ne dose plus.
+  //
+  // Décembre 2026 — le barème lipides ne décide plus seul. Il est devenu le
+  // PLANCHER d'une règle pilotée par les calories du repas, parce que
+  // mesuré sur 34 repas isolés, le besoin d'insuline entre T+3h15 et T+10h
+  // est nul sous 60 g de glucides et monte à ~2 U au-delà de 120 g, et que
+  // ce sont les kcal qui le prédisent le mieux (rho +0,63). Le détail, le
+  // rejeu sur 61 nuits et le coût en hypos sont dans lib/fat-coverage.ts.
   let splitDose: BolusResult['splitDose'];
-  const fatCoverage = computeFatCoverage({
+  const fatCoverage = computeNightCoverage({
+    carbGrams: carbsGrams,
     fatGrams,
+    proteinGrams,
     carbBolusUnits: carbBolus,
+    mealTime,
     tiers: config.fatCoverageTiers,
+    night: config.nightCoverage,
   });
   if (fatCoverage.units > 0) {
     const delayMinutes = fatCoverage.delayMinutes;
@@ -364,20 +385,32 @@ export function calculateBolus(
       now: totalBolus,
       later: fatCoverage.units,
       delayMinutes,
+      driver: fatCoverage.driver === "kcal" ? "kcal" : "fat",
+      kcal: fatCoverage.kcal,
     };
     const hours = Math.floor(delayMinutes / 60);
     const mins = delayMinutes % 60;
     const delayLabel = mins === 0 ? `${hours}h` : `${hours}h${mins.toString().padStart(2, '0')}`;
-    const pctLabel = Math.round(fatCoverage.pctApplied * 100);
-    reasoning.push(
-      `Repas gras (${fatGrams}g de lipides) : la digestion s'étale et la glycémie monte tard. ${fatCoverage.units}U dans ${delayLabel}, soit ${pctLabel}% du bolus glucides.`
-    );
+    if (fatCoverage.driver === "kcal") {
+      reasoning.push(
+        `Gros repas (${Math.round(fatCoverage.kcal)} kcal) : la digestion s'étale bien au-delà de ton insuline rapide. ${fatCoverage.units}U dans ${delayLabel}. Mesuré sur tes repas : le besoin entre T+3h15 et T+10h suit les calories, pas les seuls lipides.`
+      );
+      adjustments.push(`Couverture de nuit : +${fatCoverage.units}U dans ${delayLabel}`);
+    } else {
+      const pctLabel = Math.round(fatCoverage.pctApplied * 100);
+      reasoning.push(
+        `Repas gras (${fatGrams}g de lipides) : la digestion s'étale et la glycémie monte tard. ${fatCoverage.units}U dans ${delayLabel}, soit ${pctLabel}% du bolus glucides.`
+      );
+      adjustments.push(`Couverture lipides : +${fatCoverage.units}U dans ${delayLabel}`);
+    }
     if (fatCoverage.capped) {
       reasoning.push(
         `Sécurité MDI : plafonné à ${fatCoverage.units}U en 2e injection.`
       );
     }
-    adjustments.push(`Couverture lipides : +${fatCoverage.units}U dans ${delayLabel}`);
+    reasoning.push(
+      `Cette 2e dose sera recalculée au moment de la faire : +1U si tu es au-dessus de 150 (mesuré : au-dessus, la nuit dérape 5 fois sur 6), et réduite si la prédiction ne la supporte pas.`
+    );
   } else if (fatGrams > 0 && fatGrams < FAT_COVERAGE_MIN_G && totalFPU >= 1.5) {
     // Repas avec des macros mais sous le seuil de lipides. Les trois anciens
     // messages parlaient encore de « seuils high-protein 40g » et de repas
