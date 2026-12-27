@@ -535,3 +535,29 @@ export function nightBumpUnits(input: {
   if (age > NIGHT_BUMP_MAX_AGE_MIN) return 0;
   return g > NIGHT_BUMP_FROM_MG_DL ? NIGHT_BUMP_U : 0;
 }
+
+/**
+ * Sous cette glycémie (mg/dL), la 2ᵉ dose ne se fait pas. Même valeur que
+ * `POST_SESSION_MIN_GLUCOSE` (appoint après le sport).
+ */
+export const SECOND_DOSE_MIN_GLUCOSE = 90;
+
+/**
+ * La 2ᵉ dose doit-elle être bloquée, vu la glycémie du moment ?
+ *
+ * `capDoseByPrediction` ne suffit pas : il ignore la première heure
+ * (`CAPPING_GRACE_MIN`) et on lui déclare la digestion tardive que la dose
+ * couvre, donc il ne réduit presque jamais. Rejoué : 2 U sur 2 gardées à
+ * 69 mg/dL. Ici, aucun modèle : une mesure basse et fraîche bloque.
+ *
+ * Lecture absente ou vieille → pas de blocage (comportement inchangé).
+ */
+export function isSecondDoseBlockedByGlucose(input: {
+  glucose?: number | null;
+  glucoseAgeMin?: number | null;
+}): boolean {
+  const { glucose: g, glucoseAgeMin: age } = input;
+  if (typeof g !== "number" || !Number.isFinite(g)) return false;
+  if (typeof age !== "number" || !Number.isFinite(age) || age > NIGHT_BUMP_MAX_AGE_MIN) return false;
+  return g < SECOND_DOSE_MIN_GLUCOSE;
+}

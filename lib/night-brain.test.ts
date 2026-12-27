@@ -393,6 +393,8 @@ test("nuit : glucides observés mais 0 U tient déjà → « Va te coucher » re
         { minutesAgo: 200, units: 9, carbsGrams: 140, carbSensitivity: 10, observedRemainingG: 5, lateCarbMgPerG: 1.5 },
       ],
       observedCarbs: { remainingG: 5, enteredG: 140, uncertain: false },
+      // Marge mesurée étroite : seul cas où le plan peut promettre la nuit.
+      wakeErrorBand: 30,
     }),
   );
   // 5 g < 10 g : pas d'étape « à digérer » (rien d'utile à dire).
@@ -706,4 +708,153 @@ test("earliestRecentCarbEntryMs : plus ancien glucide libre dans les 4 h, futur 
   assert.equal(earliestRecentCarbEntryMs(entries, OCT27), OCT27 - 200 * 60_000);
   assert.equal(earliestRecentCarbEntryMs([{ eatenAt: iso(250) }], OCT27), undefined);
   assert.equal(earliestRecentCarbEntryMs(undefined, OCT27), undefined);
+});
+
+// ── 2e dose de la couverture de nuit, encore à venir (déc. 2026) ──────
+//
+// Régression : le plan comptait cette dose comme de l'insuline seule, sans
+// la digestion tardive qu'elle couvre → hypo prédite → « Saute ton split ».
+// Rejoué sur l'archive : conseil donné 57 fois sur 62, une heure après le
+// dîner, alors que la moitié de ces nuits finissaient hautes.
+
+/** Dîner copieux il y a 70 min, bolus au ratio, 2e dose dans 2 h 05. */
+function kcalDinner(over: Partial<NightBrainInput> = {}): NightBrainInput {
+  return input({
+    currentGlucose: 110,
+    glucoseAgeMin: 2,
+    iobUnits: 5,
+    lastMealHoursAgo: 70 / 60,
+    lastMealCarbs: 96,
+    lastMealFpu: 2.5,
+    events: [
+      { minutesAgo: 70, units: 6, carbsGrams: 96, fatGrams: 28, proteinGrams: 35, carbSensitivity: 100 / 16 },
+    ],
+    dawnCurveByHour: { 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0 },
+    pendingSplitUnits: 2,
+    pendingSplitMinutesUntil: 125,
+    pendingSplitDriver: "kcal",
+    ...over,
+  });
+}
+const splitSteps = (plan: ReturnType<typeof computeNightPlan>) =>
+  plan.steps.filter((s) => s.kind.startsWith("split"));
+
+test("nuit : 2e dose « couverture de nuit » → jamais annulée d'avance, jamais loguée d'avance", () => {
+  // Garde-fou du scénario : traitée comme un split ordinaire, elle saute.
+  const before = computeNightPlan(kcalDinner({ pendingSplitDriver: "fat" }));
+  assert.equal(splitSteps(before)[0]?.kind, "split-skip", "scénario : l'ancien calcul annulait la dose");
+
+  const plan = computeNightPlan(kcalDinner());
+  const [step, ...rest] = splitSteps(plan);
+  assert.equal(rest.length, 0);
+  assert.equal(step.kind, "split-scheduled");
+  assert.equal(step.action, undefined, "aucun bouton : ni annuler, ni enregistrer maintenant");
+  assert.match(step.headline, /2 ?U/);
+  assert.ok(step.headline.includes(hhmm(EVENING + 125 * 60_000)), "l'heure de la dose est dite");
+  assert.match(step.detail, /réveil/i, "elle tombe pendant le sommeil : il faut le dire");
+});
+
+test("nuit : la prévision ignore cette 2e dose (elle couvre une digestion que la courbe ne compte pas)", () => {
+  const withDose = computeNightPlan(kcalDinner());
+  const without = computeNightPlan(
+    kcalDinner({ pendingSplitUnits: undefined, pendingSplitMinutesUntil: undefined, pendingSplitDriver: undefined }),
+  );
+  assert.deepEqual(
+    withDose.predictions.map((p) => p.glucose),
+    without.predictions.map((p) => p.glucose),
+  );
+});
+
+test("nuit : 2e dose à venir → aucune autre dose proposée au coucher", () => {
+  // Glycémie haute, repas digéré selon la courbe : sans 2e dose, le plan dose.
+  const high = {
+    currentGlucose: 210,
+    iobUnits: 0,
+    events: [],
+    pendingSplitMinutesUntil: 40,
+  } satisfies Partial<NightBrainInput>;
+  const free = computeNightPlan(kcalDinner({ ...high, pendingSplitUnits: undefined, pendingSplitDriver: undefined }));
+  assert.ok(free.steps.some((s) => s.action?.kind === "log-correction"), "scénario : une dose serait proposée");
+  const plan = computeNightPlan(kcalDinner(high));
+  assert.equal(plan.steps.find((s) => s.action?.kind === "log-correction"), undefined);
+  assert.equal(splitSteps(plan)[0]?.kind, "split-scheduled");
+});
+
+test("nuit : 2e dose à venir + glycémie basse → l'hypo passe d'abord, le rappel reste", () => {
+  const plan = computeNightPlan(kcalDinner({ currentGlucose: 68 }));
+  assert.equal(plan.steps[0].kind, "eat-now");
+  assert.equal(plan.steps[0].tone, "error");
+  assert.equal(splitSteps(plan)[0]?.kind, "split-scheduled");
+});
+
+test("nuit : 2e dose à venir + resucrage récent → pas de « Pas de dose ce soir » contradictoire", () => {
+  const plan = computeNightPlan(kcalDinner({ recentCarbEntryAt: EVENING - 100 * 60_000 }));
+  assert.equal(splitSteps(plan)[0]?.kind, "split-scheduled");
+  assert.ok(!plan.steps.some((s) => /pas de dose ce soir/i.test(s.headline)));
+  assert.ok(plan.steps.some((s) => s.kind === "correction" && /rien de plus maintenant/i.test(s.headline)));
+});
+
+test("nuit : split lipides ordinaire → comportement inchangé", () => {
+  const plan = computeNightPlan(kcalDinner({ pendingSplitDriver: undefined }));
+  assert.notEqual(splitSteps(plan)[0]?.kind, "split-scheduled");
+});
+
+// ── Prévision de réveil : jamais un chiffre nu ────────────────────────
+
+test("nuit : marge mesurée large → le sous-titre la donne et « rien à ajuster » ne promet rien", () => {
+  const calm = input({ currentGlucose: 115, events: [], glucoseAgeMin: 2, dawnCurveByHour: { 4: 0, 5: 0, 6: 0, 7: 0 } });
+  const plan = computeNightPlan({ ...calm, wakeErrorBand: 125 });
+  assert.match(plan.subtitle, /± ?125/);
+  assert.equal(plan.wakeTrusted, false);
+  const ok = plan.steps.find((s) => s.kind === "all-good");
+  assert.ok(ok);
+  assert.equal(ok.tone, "info");
+  assert.equal(ok.headline, "Rien à faire maintenant");
+  assert.doesNotMatch(ok.detail, /respectée/);
+  assert.match(ok.detail, /125/);
+});
+
+test("nuit : marge mesurée étroite → texte d'origine", () => {
+  const calm = input({ currentGlucose: 115, events: [], glucoseAgeMin: 2, dawnCurveByHour: { 4: 0, 5: 0, 6: 0, 7: 0 } });
+  const plan = computeNightPlan({ ...calm, wakeErrorBand: 30 });
+  assert.equal(plan.wakeTrusted, true);
+  assert.equal(plan.steps.find((s) => s.kind === "all-good")?.headline, "Va te coucher, rien à ajuster");
+});
+
+test("nuit : 2e dose due et pas faite → le plan la réclame et n'ajoute aucune correction", () => {
+  const due = {
+    currentGlucose: 210,
+    iobUnits: 0,
+    events: [],
+    pendingSplitMinutesUntil: -25,
+  } satisfies Partial<NightBrainInput>;
+  const plan = computeNightPlan(kcalDinner(due));
+  const [step] = splitSteps(plan);
+  assert.equal(step?.kind, "split-scheduled");
+  assert.match(step.headline, /t'attend/);
+  assert.match(step.headline, /2 ?U/);
+  assert.ok(step.detail.includes(hhmm(EVENING - 25 * 60_000)), "l'heure prévue est dite");
+  assert.equal(step.action, undefined, "elle se valide sur la carte de rappel, qui la revérifie");
+  assert.equal(plan.steps.find((s) => s.action?.kind === "log-correction"), undefined);
+  assert.equal(plan.steps.find((s) => s.kind === "all-good"), undefined);
+});
+
+test("nuit : 2e dose due + glycémie basse → en pause, jamais réclamée", () => {
+  const plan = computeNightPlan(kcalDinner({ currentGlucose: 68, pendingSplitMinutesUntil: -10 }));
+  assert.equal(plan.steps[0].kind, "eat-now");
+  const [step] = splitSteps(plan);
+  assert.match(step.headline, /en pause/i);
+  assert.doesNotMatch(step.headline, /t'attend/);
+});
+
+test("nuit : 2e dose due entre 80 et 90 → en pause, comme la carte de rappel", () => {
+  const [step] = splitSteps(computeNightPlan(kcalDinner({ currentGlucose: 85, pendingSplitMinutesUntil: -5 })));
+  assert.match(step.headline, /en pause/i);
+});
+
+test("nuit : le plan ne promet que ce que le contrôle fait vraiment (+1 U au-dessus de 150, bloquée sous 90)", () => {
+  const [step] = splitSteps(computeNightPlan(kcalDinner()));
+  assert.match(step.detail, /150/);
+  assert.match(step.detail, /90/);
+  assert.doesNotMatch(step.detail, /réduit/);
 });

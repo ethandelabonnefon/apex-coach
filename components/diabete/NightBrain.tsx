@@ -124,20 +124,28 @@ const STEP_ICON: Record<NightStep["kind"], ComponentType<{ className?: string }>
   "split-keep": Syringe,
   "split-reduce": Minus,
   "split-skip": X,
+  "split-scheduled": Clock,
   correction: Syringe,
   wait: Eye,
   recheck: Clock,
   "all-good": CheckCircle2,
 };
 
-function predictionColor(g: number): string {
+/**
+ * `trusted` = marge mesurée étroite. Sinon seul le bas garde sa couleur
+ * (alerte hypo) : un vert ou un orange « haut » affirmerait une précision
+ * que la prévision n'a pas (14 réveils « verts » sur 28 l'étaient vraiment).
+ */
+function predictionColor(g: number, trusted: boolean): string {
   if (g < 70) return "var(--error)";
   if (g < 90) return "var(--warning)";
+  if (!trusted) return "var(--text-secondary)";
   if (g <= 160) return "var(--success)";
   if (g <= 200) return "var(--warning)";
   return "var(--error)";
 }
-function predictionBg(g: number): string {
+function predictionBg(g: number, trusted: boolean): string {
+  if (!trusted && g >= 90) return "var(--bg-tertiary)";
   if (g < 70 || g > 200) return "rgba(255,107,107,0.15)";
   if (g < 90 || g > 160) return "rgba(255,174,92,0.15)";
   return "rgba(122,229,130,0.15)";
@@ -221,6 +229,7 @@ export default function NightBrain({
         <BedtimeBlock
           bedtime={bedtime}
           wakeGlucose={plan.predictions[plan.predictions.length - 1]?.glucose}
+          errorBand={input.wakeErrorBand}
         />
       )}
 
@@ -247,7 +256,7 @@ export default function NightBrain({
           <p className="label mb-2">Prédictions de la nuit</p>
           <div className="grid grid-cols-3 gap-2 mb-3">
             {plan.predictions.map((p) => (
-              <PredictionTile key={p.label} prediction={p} />
+              <PredictionTile key={p.label} prediction={p} trusted={plan.wakeTrusted} />
             ))}
           </div>
 
@@ -439,9 +448,12 @@ function StepList({
 function BedtimeBlock({
   bedtime,
   wakeGlucose,
+  errorBand,
 }: {
   bedtime: BedtimeProps;
   wakeGlucose?: number;
+  /** Marge mesurée (mg/dL) : affichée partout où le réveil prévu l'est. */
+  errorBand?: number;
 }) {
   const { result, confirmed, error, reading, onConfirm } = bedtime;
   return (
@@ -472,12 +484,20 @@ function BedtimeBlock({
       ) : confirmed ? (
         <p className="text-[11px] text-text-secondary mt-2">
           Coucher enregistré à <span className="num">{hhmm(confirmed.atMs)}</span> · réveil prévu ~
-          <span className="num">{confirmed.wakeGlucose}</span>
+          <span className="num">
+            {confirmed.wakeGlucose}
+            {errorBand !== undefined ? ` (± ${errorBand})` : ""}
+          </span>
         </p>
       ) : null}
       {result?.saved && wakeGlucose !== undefined && (
         <p className="text-[11px] text-text-tertiary mt-1">
-          Prédiction de réveil enregistrée : ~<span className="num">{wakeGlucose}</span> mg/dL.
+          Estimation de réveil notée pour la comparer demain : ~
+          <span className="num">
+            {wakeGlucose}
+            {errorBand !== undefined ? ` (± ${errorBand})` : ""}
+          </span>{" "}
+          mg/dL.
         </p>
       )}
     </div>
@@ -630,10 +650,16 @@ function CalibrationLine({
   );
 }
 
-function PredictionTile({ prediction }: { prediction: BedtimePrediction }) {
+function PredictionTile({
+  prediction,
+  trusted,
+}: {
+  prediction: BedtimePrediction;
+  trusted: boolean;
+}) {
   const isWakeup = prediction.label === "Réveil";
-  const color = predictionColor(prediction.glucose);
-  const bg = predictionBg(prediction.glucose);
+  const color = predictionColor(prediction.glucose, trusted);
+  const bg = predictionBg(prediction.glucose, trusted);
   return (
     <div className="rounded-xl px-3 py-2.5 text-center" style={{ background: bg }}>
       <div className="flex items-center justify-center gap-1 mb-1" style={{ color }}>

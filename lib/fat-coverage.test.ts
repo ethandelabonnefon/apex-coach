@@ -9,6 +9,7 @@ import {
   FAT_COVERAGE_ABSOLUTE_CAP_U,
   computeNightCoverage,
   lateCarbEquivalentGrams,
+  isSecondDoseBlockedByGlucose,
   nightBumpUnits,
   NIGHT_BUMP_FROM_MG_DL,
   DEFAULT_NIGHT_COVERAGE,
@@ -360,4 +361,28 @@ test("LA nuit du 23 décembre, fin : 3 U au dîner, 4 U à 00h43 parce qu'il est
   // Et le plafond réglé reste le dernier mot.
   const cap = réel.nightCoverage?.capU ?? DEFAULT_NIGHT_COVERAGE.capU;
   assert.equal(Math.min(nuit.units + bump, cap), 4);
+});
+
+// ── 2e dose : jamais sur une glycémie basse (27 déc. 2026) ────────────
+//
+// `capDoseByPrediction` ignore la première heure et reçoit la digestion que
+// la dose dit couvrir : il laissait passer 2 U sur 2 à 69 mg/dL (19/10) et
+// 1 U sur 2 à 55. Ce blocage lit la glycémie du moment, sans modèle.
+
+test("2e dose : bloquée sous 90 mg/dL, y compris loin sous 70", () => {
+  for (const g of [40, 55, 69, 80, 89]) {
+    assert.equal(isSecondDoseBlockedByGlucose({ glucose: g, glucoseAgeMin: 3 }), true, `${g}`);
+  }
+});
+
+test("2e dose : passe à partir de 90 (deux de ses nuits à 94 ont fini hautes)", () => {
+  for (const g of [90, 94, 120, 247]) {
+    assert.equal(isSecondDoseBlockedByGlucose({ glucose: g, glucoseAgeMin: 3 }), false, `${g}`);
+  }
+});
+
+test("2e dose : une lecture absente ou vieille ne bloque pas (comportement inchangé)", () => {
+  assert.equal(isSecondDoseBlockedByGlucose({ glucose: null, glucoseAgeMin: null }), false);
+  assert.equal(isSecondDoseBlockedByGlucose({ glucose: 69, glucoseAgeMin: 40 }), false);
+  assert.equal(isSecondDoseBlockedByGlucose({ glucose: Number.NaN, glucoseAgeMin: 3 }), false);
 });
