@@ -18,6 +18,7 @@ import {
   NIGHT_MIN_KCAL_MAX,
 } from "@/lib/fat-coverage";
 import { DIABETES_CONFIG } from "@/lib/constants";
+import { MEAL_CORRECTION_MIN_ISF } from "@/lib/insulin-calculator";
 import type { InsulinRatio } from "@/types";
 import { StoreBackupPanel } from "@/components/diabete/StoreBackupPanel";
 import { Badge } from "@/components/ui/Badge";
@@ -987,6 +988,12 @@ export default function DiabeteParametresPage() {
             <p className="text-[11px] text-text-tertiary mt-1.5">
               Équivaut à : 1U fait baisser {formatU(isfInternal, 0)} mg/dL
             </p>
+            {isfInternal < MEAL_CORRECTION_MIN_ISF && (
+              <p className="text-[11px] text-text-tertiary mt-1">
+                Avec un repas, la correction est plus douce : 1U pour {MEAL_CORRECTION_MIN_ISF} mg/dL.
+                Tes repas pris au-dessus de {diabetesConfig.targetRange.max} ont souvent fini sous 70.
+              </p>
+            )}
           </div>
 
           <div>

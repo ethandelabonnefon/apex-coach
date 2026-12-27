@@ -3366,7 +3366,7 @@ export default function DiabetePage() {
                     ? "Glucides, lipides et protéines comptent, par les calories."
                     : "Les protéines ne dosent rien."}{" "}
                   Au moment de la faire, elle monte d’1 U si tu es au-dessus
-                  de 150, et baisse si la prédiction ne la supporte pas.
+                  de 150, et elle est bloquée sous {SECOND_DOSE_MIN_GLUCOSE}.
                 </p>
               </div>
             </div>
@@ -3432,9 +3432,10 @@ export default function DiabetePage() {
             </div>
             <div className="flex items-center justify-between gap-3">
               <span className="text-text-secondary">
-                Correction {glucoseForBolus} → cible {diabetesConfig.targetGlucose}
+                Correction{bolusResult.mealCorrectionSoftened ? " douce" : ""} {glucoseForBolus} → cible{" "}
+                {diabetesConfig.targetGlucose}
               </span>
-              <span className="num">
+              <span className="num whitespace-nowrap">
                 {bolusResult.correctionBolus > 0 ? "+" : ""}
                 {bolusResult.correctionBolus.toFixed(1).replace(".", ",")} U
               </span>

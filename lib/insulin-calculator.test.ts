@@ -300,3 +300,60 @@ test("pré-effort : le scénario d'Ethan — 70 g à 19 h, course à +40 min →
   const r = calculateBolus(70, "dinner", 120, true, "running", 40, cfg, 0);
   assert.equal(r.totalBolus, 4, `attendu 4 U (3,5 arrondi), reçu ${r.totalBolus}`);
 });
+
+// ── Correction avec un repas (27 déc. 2026) ───────────────────────────
+//
+// Ethan a réglé sa sensibilité à 50 mg/dL par U : juste pour une correction
+// seule. Mais sur ses 13 repas pris au-dessus de 180, 6 ont fini sous 70
+// avec des doses proches de celles que ce réglage proposerait.
+
+const cfg50: DiabetesConfig = {
+  ...DIABETES_CONFIG,
+  insulinSensitivityFactor: 50,
+  ratios: { morning: 14.2857, lunch: 14.2857, snack: 12.3, dinner: 15.9 },
+  insulinRatios: [],
+};
+const cfg100: DiabetesConfig = { ...cfg50, insulinSensitivityFactor: 100 };
+const bolus = (carbs: number, glucose: number, cfg = cfg50, iob = 0) =>
+  calculateBolus(carbs, "dinner", glucose, false, null, 0, cfg, iob);
+
+test("correction seule : le réglage à 50 s'applique en entier", () => {
+  assert.equal(bolus(0, 250).correctionBolus, 2.8);
+});
+
+test("avec un repas : même dose qu'avec l'ancien réglage de 100", () => {
+  for (const g of [185, 200, 250, 300]) {
+    assert.equal(bolus(80, g).totalBolus, bolus(80, g, cfg100).totalBolus, `${g}`);
+  }
+  assert.equal(bolus(80, 250).totalBolus, 6);
+});
+
+test("quelques glucides ne font jamais tomber la dose sous la correction seule", () => {
+  for (const g of [185, 220, 250, 300, 350]) {
+    let previous = bolus(0, g);
+    for (let carbs = 1; carbs <= 120; carbs++) {
+      const r = bolus(carbs, g);
+      const raw = r.carbBolus + r.correctionBolus;
+      const rawBefore = previous.carbBolus + previous.correctionBolus;
+      assert.ok(raw >= rawBefore - 1e-9, `${g} mg/dL, ${carbs} g : ${raw} < ${rawBefore}`);
+      previous = r;
+    }
+  }
+});
+
+test("avec un repas, l'insuline active est toujours déduite de la correction", () => {
+  assert.equal(bolus(80, 250, cfg50, 1.4).correctionBolus, 0);
+  assert.ok(Math.abs(bolus(80, 250, cfg50, 1).correctionBolus - 0.4) < 1e-9);
+});
+
+test("sensibilité à 100 ou plus : rien ne change avec un repas", () => {
+  const cfg120 = { ...cfg50, insulinSensitivityFactor: 120 };
+  assert.ok(Math.abs(bolus(80, 230, cfg120).correctionBolus - 1) < 1e-9);
+  assert.equal(bolus(80, 250, cfg100).correctionBolus, 1.4);
+});
+
+test("le détail du calcul dit pourquoi la correction est plus douce avec un repas", () => {
+  assert.match(bolus(80, 250).reasoning.join(" "), /avec un repas/i);
+  assert.doesNotMatch(bolus(0, 250).reasoning.join(" "), /avec un repas/i);
+  assert.doesNotMatch(bolus(80, 250, cfg100).reasoning.join(" "), /avec un repas/i);
+});

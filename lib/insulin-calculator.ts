@@ -1,7 +1,7 @@
 import { DIABETES_CONFIG } from './constants';
 import type { DiabetesConfig, MealTime } from '@/types';
 import { preWorkoutReductionPct, type ExerciseSource } from './exercise-insulin-adjustment';
-import { computeNightCoverage, FAT_COVERAGE_MIN_G } from './fat-coverage';
+import { computeNightCoverage, FAT_COVERAGE_MIN_G, SECOND_DOSE_MIN_GLUCOSE } from './fat-coverage';
 
 // Le calibrage FPU (facteur 6, caps relatif et absolu) qui vivait ici a été
 // retiré en septembre 2026 : la 2ᵉ injection ne se calcule plus depuis les
@@ -28,6 +28,21 @@ import { computeNightCoverage, FAT_COVERAGE_MIN_G } from './fat-coverage';
 // indépendamment de l'autre.
 const HYPO_SAFETY_THRESHOLD = 75;
 const HYPO_SAFETY_REDUCTION_UNITS = 1;
+
+/**
+ * Avec un repas, la correction se calcule au minimum sur cette sensibilité
+ * (mg/dL par U), même si le réglage est plus bas (27 déc. 2026).
+ *
+ * Ethan a passé son réglage de 100 à 50 : juste pour une correction seule
+ * (3 U sans repas, de ~259 à 151 en 2 h). Mais sur ses 13 repas pris
+ * au-dessus de 180 en un mois, 6 ont fini sous 70 (dont 3 à 52-53) avec des
+ * doses que le réglage à 50 aurait égalées ou dépassées 5 fois sur 6. C'est
+ * la somme repas + correction qui est trop forte, pas le 50 lui-même.
+ * Petit échantillon : à revoir quand il y aura plus de repas pris haut.
+ *
+ * Ne concerne que la dose. Les prédictions gardent le vrai réglage.
+ */
+export const MEAL_CORRECTION_MIN_ISF = 100;
 
 function getRatioForMeal(config: DiabetesConfig, mealTime: MealTime): number {
   // "other" = saisie libre (correction seule, pas de repas) → on retombe
@@ -98,6 +113,8 @@ function trendArrowChar(trend?: number): string {
 export interface BolusResult {
   carbBolus: number;
   correctionBolus: number;
+  /** Correction adoucie parce qu'il y a un repas (MEAL_CORRECTION_MIN_ISF). */
+  mealCorrectionSoftened: boolean;
   trendBolus: number;
   totalBolus: number;
   adjustments: string[];
@@ -155,6 +172,7 @@ export function calculateBolus(
   let carbBolus = carbsGrams / ratio;
   let correctionBolus = 0;
   let trendBolus = 0;
+  let mealCorrectionSoftened = false;
   const adjustments: string[] = [];
   const reasoning: string[] = [];
 
@@ -199,6 +217,21 @@ export function calculateBolus(
       correctionBolus = adjusted;
     } else {
       correctionBolus = rawCorrection;
+    }
+
+    // Avec un repas : correction plus douce (voir MEAL_CORRECTION_MIN_ISF).
+    // Jamais au point que quelques glucides donnent MOINS que la correction
+    // seule : repas + correction reste au moins égal à celle-ci.
+    if (carbsGrams > 0 && isf < MEAL_CORRECTION_MIN_ISF) {
+      const alone = correctionBolus;
+      const gentle = Math.max(0, diff / MEAL_CORRECTION_MIN_ISF - Math.max(0, currentIOB));
+      correctionBolus = Math.max(gentle, alone - carbBolus);
+      if (correctionBolus < alone) {
+        mealCorrectionSoftened = true;
+        reasoning.push(
+          `Avec un repas, correction plus douce : ${correctionBolus.toFixed(1).replace(".", ",")}U au lieu de ${alone.toFixed(1).replace(".", ",")}U. Tes repas pris au-dessus de ${config.targetRange.max} ont souvent fini sous 70.`
+        );
+      }
     }
   } else if (currentGlucose < config.targetRange.min && carbsGrams === 0) {
     // Uniquement pour une correction PURE (pas de glucides) : la règle
@@ -409,7 +442,7 @@ export function calculateBolus(
       );
     }
     reasoning.push(
-      `Cette 2e dose sera recalculée au moment de la faire : +1U si tu es au-dessus de 150 (mesuré : au-dessus, la nuit dérape 5 fois sur 6), et réduite si la prédiction ne la supporte pas.`
+      `Cette 2e dose sera recalculée au moment de la faire : +1U si tu es au-dessus de 150 (mesuré : au-dessus, la nuit dérape 5 fois sur 6), et bloquée si tu es sous ${SECOND_DOSE_MIN_GLUCOSE}.`
     );
   } else if (fatGrams > 0 && fatGrams < FAT_COVERAGE_MIN_G && totalFPU >= 1.5) {
     // Repas avec des macros mais sous le seuil de lipides. Les trois anciens
@@ -424,6 +457,7 @@ export function calculateBolus(
   return {
     carbBolus,
     correctionBolus,
+    mealCorrectionSoftened,
     trendBolus,
     totalBolus,
     adjustments,
