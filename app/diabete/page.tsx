@@ -1237,8 +1237,8 @@ export default function DiabetePage() {
                 body: isAppoint
                   ? `Les glucides pris pour ${r.mealLabel ?? "ta séance"} finissent d'être absorbés : ${r.units}U proposées. Vérifie ta glycémie avant d'injecter.`
                   : `2e dose prévue : ${r.units}U. Vérifie ta glycémie dans l'app avant d'injecter.`,
-                icon: "/icons/icon-192x192.png",
-                badge: "/icons/icon-192x192.png",
+                icon: "/icons/onde-icon-192.png",
+                badge: "/icons/onde-icon-192.png",
                 tag: `${isAppoint ? "post-session" : "split"}-${r.id}`,
                 data: { url: "/diabete", type: kind },
               },

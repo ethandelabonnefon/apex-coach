@@ -1,4 +1,6 @@
-# APEX — Brand Guide
+# Onde — Brand Guide
+
+> **Décembre 2026 — l'app s'appelle Onde** (avant : APEX / Apex Coach). Seul le nom affiché change. Le dépôt, l'adresse Vercel et les clés de stockage gardent `apex` : les renommer ferait perdre des données.
 
 > Document de référence pour toute décision de design, copy ou identité.
 > Avant chaque PR qui touche à du visible : checker la "Ship checklist" en fin de doc.
@@ -9,7 +11,7 @@ Dernière révision : septembre 2026 — **brand v5 "Instrument"** (tableau de b
 
 ## 1. Promesse de marque
 
-> **APEX, c'est l'instrument de bord de l'athlète diabétique.**
+> **Onde, c'est l'instrument de bord de l'athlète diabétique.**
 
 Pas "coach", pas "tracker", pas "app", pas "assistant IA". **Instrument.** Mot qui porte la précision, la fiabilité, le fait que l'utilisateur n'agit pas sans le consulter.
 
@@ -21,34 +23,24 @@ Public cible : une personne qui vit avec un diabète de type 1 et qui fait du sp
 
 ---
 
-## 2. Logoform : Pulse Cockpit
+## 2. Logo : la goutte et la vague
 
-Le logo est un **signal ECG dont le pic anguleux forme un A** via la barre horizontale médiane.
+Une **goutte traversée par une vague**. Fichiers fournis en décembre 2026, à utiliser tels quels : on ne les redessine pas.
 
-```
-         ●
-        ╱╲
-       ╱  ╲
-   ───╱─A──╲───
-      ╱    ╲
-     ╱      ╲
-    ─        ─
-```
-
-- **Signature** : raconte la double identité performance (le pic) + instrument médical (le signal) en une seule forme
-- **Composant** : `<Logo size={28} withWordmark tagline="Tableau de bord" />` (cf. `components/Logo.tsx`)
-- **SVG canonique** : `public/favicon.svg` — toutes les déclinaisons PNG sont générées depuis là
-- **Couleur stroke** : cobalt `#1F4FD8` (hérite de `var(--accent)`), jamais autre chose
+- **Source** : `public/icons/onde-icon.svg` (avec son fond anthracite)
+- **Composant** : `<Logo size={28} withWordmark tagline="Diabète T1" />` (cf. `components/Logo.tsx`)
+- **Écran d'accueil iPhone** : `onde-apple-touch-icon.png`, opaque et à coins droits (iOS les arrondit lui-même)
+- **Manifest** : `onde-icon-192.png`, `onde-icon-512.png` (`any`), `onde-icon-maskable-512.png` (`maskable`)
+- **Onglet** : `onde-favicon-32.png`, `onde-icon.svg`
 
 **Variantes autorisées** :
-- LogoMark seul (sans wordmark) : favicon, splash, App Store icon
-- Logo + wordmark "APEX" : header partout
-- Logo + wordmark + tagline "Tableau de bord" : sidebar desktop, splash
+- Icône seule (`LogoMark`) : bannière d'installation
+- Icône + « Onde » + sous-titre « Diabète T1 » : menu sur ordinateur
 
 **À ne jamais faire** :
-- Changer la couleur du dot au sommet (toujours = couleur stroke)
-- Ajouter un fond derrière le logo (sauf icônes packagées 192/512)
-- Étirer / déformer / mettre un drop shadow
+- Poser la goutte sans son fond sur le thème clair : le haut est blanc, il disparaît
+- Recolorer, étirer, déformer ou ajouter une ombre
+- Remplacer une icône en gardant le même nom de fichier : iOS et le service worker garderaient l'ancienne
 
 ---
 
@@ -261,7 +253,6 @@ Ce qui est urgent n'est jamais sous ce qui est simplement intéressant.
 ## 12. Évolutions prévues (roadmap brand)
 
 - Audit accessibilité WCAG 2.1 AA complet (contrastes ambre sur fond 10 %)
-- LogoMark animé (le dot pulse) pour les notifications
 
 ---
 

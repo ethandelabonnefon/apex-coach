@@ -19,7 +19,7 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const res = await sendGlucosePush({
     type: "test",
-    title: "✅ APEX Coach — notifications OK",
+    title: "✅ Onde — notifications OK",
     body: "Les alertes hypo/hyper sont bien activées sur ce device.",
     url: "/diabete",
   });

@@ -445,7 +445,7 @@ export default function DiabeteParametresPage() {
     // CE fichier est partageable avant de tenter le partage natif.
     if (navigator.canShare?.({ files: [file] })) {
       try {
-        await navigator.share({ files: [file], title: "Export Apex Coach" });
+        await navigator.share({ files: [file], title: "Export Onde" });
         return;
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") {
