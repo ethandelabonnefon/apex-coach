@@ -57,7 +57,7 @@ export function buildReminderPush(reminder: Reminder): ReminderPush {
   return {
     type: "split",
     title: "Rappel split dose",
-    body: `Il est temps de faire ${reminder.units}U pour couvrir les graisses/protéines${mealHint}.${lateHint}`,
+    body: `2e dose prévue : ${reminder.units}U${mealHint}. Ouvre l'app avant d'injecter, elle vérifie ta glycémie.${lateHint}`,
     value: reminder.units,
     url: "/diabete",
     tag: `split-${reminder.id}`,

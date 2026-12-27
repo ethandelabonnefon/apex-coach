@@ -22,6 +22,7 @@
  */
 
 import type { CobStatus } from "./carbs-on-board";
+import { NIGHT_BUMP_FROM_MG_DL, SECOND_DOSE_MIN_GLUCOSE } from "./fat-coverage";
 import {
   computeBedtimeAdvice,
   type BedtimeAdvisorInput,
@@ -92,7 +93,28 @@ export interface NightBrainInput extends BedtimeAdvisorInput {
    * l'insuline à des glucides de re-sucrage, et ils faussent la prévision.
    */
   recentCarbEntryAt?: number;
+
+  /**
+   * Barème qui a produit le split en attente (`SplitDoseReminder.coverageDriver`).
+   * « kcal » = 2e dose de la couverture de nuit : voir `scheduledDose` dans
+   * `computeNightPlan`. Absent → split lipides ordinaire.
+   */
+  pendingSplitDriver?: "fat" | "kcal";
+
+  /**
+   * Marge MESURÉE de la prévision de réveil (mg/dL) : contient l'erreur
+   * 8 nuits sur 10 (`measurePredictionAccuracy().band80`). Absente → pas
+   * assez de nuits, donc prévision non vérifiée.
+   */
+  wakeErrorBand?: number;
 }
+
+/**
+ * Au-delà de cette marge (mg/dL), un réveil prévu « en cible » ne dit rien :
+ * la cible 90-160 fait 70 de large. Le plan cesse alors de le présenter
+ * comme une bonne nouvelle.
+ */
+export const WAKE_TRUST_BAND_MG_DL = 40;
 
 /** Fenêtre (min) pendant laquelle un glucide libre bloque toute dose du coucher. */
 export const RECENT_CARBS_NO_DOSE_MIN = 240;
@@ -122,6 +144,7 @@ export type NightStepKind =
   | "split-keep"
   | "split-reduce"
   | "split-skip"
+  | "split-scheduled"
   | "correction"
   | "wait"
   | "recheck"
@@ -157,6 +180,11 @@ export interface NightPlan {
   risk: BedtimeAdvice["risk"];
   unreliableTooFresh: boolean;
   recheckAt?: { hourLabel: string; minutesFromNow: number };
+  /**
+   * La prévision de réveil a une marge mesurée assez étroite pour être
+   * montrée comme bonne (vert). Faux par défaut : non mesurée = non fiable.
+   */
+  wakeTrusted: boolean;
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -167,6 +195,8 @@ const EVENING_HYPO_TARGET = 95;
 const PREVENTIVE_TARGET = 100;
 /** Cible d'atterrissage au réveil — mode legacy (sans `events`) uniquement. */
 const LEGACY_EVENING_TARGET = 120;
+/** 2e dose dans moins de ce délai (min) : on conseille de l'attendre éveillé. */
+const SCHEDULED_DOSE_WAIT_MIN = 45;
 /** Âge max (min) d'une lecture pour proposer une dose. */
 const MAX_GLUCOSE_AGE_FOR_DOSE_MIN = 15;
 
@@ -187,7 +217,27 @@ function hourLabel(ms: number): string {
 
 // ───────────────────────────────────────────────────────────────────────
 
-export function computeNightPlan(input: NightBrainInput): NightPlan {
+export function computeNightPlan(rawInput: NightBrainInput): NightPlan {
+  // ── 2e dose de la couverture de nuit, encore à venir ────────────────
+  // Elle sort de la courbe. Le modèle finit de digérer un repas en 195 min ;
+  // cette dose existe justement pour ce qui arrive APRÈS. La compter sans sa
+  // digestion prédisait une hypo et faisait conseiller « Saute ton split »
+  // (rejoué : 57 dîners sur 62, à T+70 min). Dose et digestion couverte
+  // s'annulent par construction (cf. `lateCarbEquivalentGrams`), donc retirer
+  // les deux revient au même que les déclarer.
+  // Le rappel n'est PAS une dose : à l'heure dite, `handleConfirmSplitDose`
+  // la revérifie avec la glycémie du moment (+1 U si haute, bloquée si basse).
+  // C'est là que se décide l'annulation, pas une heure après le dîner.
+  const scheduledDose =
+    rawInput.pendingSplitDriver === "kcal" &&
+    (rawInput.pendingSplitUnits ?? 0) > 0 &&
+    rawInput.pendingSplitMinutesUntil !== undefined
+      ? { units: rawInput.pendingSplitUnits!, minutesUntil: rawInput.pendingSplitMinutesUntil }
+      : null;
+  const input: NightBrainInput = scheduledDose
+    ? { ...rawInput, pendingSplitUnits: undefined, pendingSplitMinutesUntil: undefined }
+    : rawInput;
+
   const advice = computeBedtimeAdvice(input);
   const nowMs = input.nowMs ?? Date.now();
   const grg = input.personalGrg ?? {
@@ -221,7 +271,11 @@ export function computeNightPlan(input: NightBrainInput): NightPlan {
   // Repas très récent → on donne quand même un plan (best-effort) mais on le
   // signale ; on ne refuse plus avec un simple "reviens plus tard".
   const freshCaveat = advice.unreliableTooFresh ? " · repas récent, dose prudente" : "";
-  const subtitle = `${input.currentGlucose} mg/dL · réveil prévu ~${wakeup.glucose} à ${wakeup.hourLabel}${freshCaveat}`;
+  const band = input.wakeErrorBand;
+  const wakeTrusted = band !== undefined && band <= WAKE_TRUST_BAND_MG_DL;
+  // Jamais le chiffre nu : la marge mesurée l'accompagne dès qu'elle existe.
+  const bandLabel = band !== undefined ? ` (± ${band})` : "";
+  const subtitle = `${input.currentGlucose} mg/dL · réveil prévu ~${wakeup.glucose}${bandLabel} à ${wakeup.hourLabel}${freshCaveat}`;
 
   const steps: NightStep[] = [];
   let order = 1;
@@ -327,7 +381,7 @@ export function computeNightPlan(input: NightBrainInput): NightPlan {
         ? `Objectif : sortir de l'hypo en sécurité (~${EVENING_HYPO_TARGET} mg/dL), pas viser haut${
             mealRisingSoon ? " — ton dîner qui digère encore te portera le reste" : ""
           }. Privilégie des glucides lents (biscotte, pain) plutôt que du sucre rapide pour éviter le rebond nocturne. ${grgNote}.${splitNote}`
-        : `Sans ça, ta glycémie tomberait à ~${minPred} mg/dL dans la nuit. Une petite collation lente sécurise sans risquer l'hyper. ${grgNote}.${splitNote}`,
+        : `Sans ça, ta glycémie tomberait à ~${minPred} mg/dL dans la nuit. Une petite collation lente limite ce risque. ${grgNote}.${splitNote}`,
       action: { kind: "log-carbs", label: `${carbsNow}g`, quantity: carbsNow, unit: "g" },
     });
   }
@@ -377,6 +431,37 @@ export function computeNightPlan(input: NightBrainInput): NightPlan {
     }
   }
 
+  // ── ÉTAPE B bis — 2e dose de la couverture de nuit : on la garde ─────
+  if (scheduledDose) {
+    const { units, minutesUntil } = scheduledDose;
+    const at = hourLabel(nowMs + minutesUntil * 60_000);
+    const isDue = minutesUntil <= 0;
+    let headline: string;
+    let detail: string;
+    if (liveLow || (isDue && input.currentGlucose < SECOND_DOSE_MIN_GLUCOSE)) {
+      headline = `2e dose en pause : ${units} U`;
+      detail = `Tu es trop bas pour la faire. Attends de repasser au-dessus de ${SECOND_DOSE_MIN_GLUCOSE}, puis rouvre « Rappel de dose ».`;
+    } else if (isDue) {
+      headline = `Ta 2e dose t'attend : ${units} U`;
+      detail = `Prévue à ${at}, pas encore enregistrée. Valide-la dans « Rappel de dose » : l'app la revérifie avec ta glycémie du moment. Pas de correction en plus.`;
+    } else {
+      headline = `Garde ta 2e dose : ${units} U à ${at}`;
+      detail = `Ton dîner peut encore te faire monter quand ton premier bolus sera fini. À ${at}, ouvre l'app avant d'injecter : elle ajoute 1 U si tu es au-dessus de ${NIGHT_BUMP_FROM_MG_DL} et bloque la dose sous ${SECOND_DOSE_MIN_GLUCOSE}. ${
+        minutesUntil <= SCHEDULED_DOSE_WAIT_MIN
+          ? "C'est bientôt : attends-la avant de dormir."
+          : "Tu dormiras sans doute : mets un réveil si tu veux la faire. Sans elle, tu peux te réveiller haut."
+      }`;
+    }
+    steps.push({
+      id: "split",
+      order: order++,
+      kind: "split-scheduled",
+      tone: "warning",
+      headline,
+      detail,
+    });
+  }
+
   // ── ÉTAPE C — Dose du coucher / attente (jamais si on est déjà bas) ──
   let doseStepEmitted = false;
   let doseActionEmitted = false;
@@ -398,11 +483,19 @@ export function computeNightPlan(input: NightBrainInput): NightPlan {
         order: order++,
         kind: "correction",
         tone: "info",
-        headline: "Pas de dose ce soir : tu as pris des glucides récemment",
-        detail: `Les glucides pris depuis ${hourLabel(recentCarbsAt)} (resucrage ou collation) faussent la prévision. Recontrôle vers ${hourLabel(nowMs + 90 * 60_000)}.`,
+        headline: scheduledDose
+          ? "Rien de plus maintenant : tu as pris des glucides récemment"
+          : "Pas de dose ce soir : tu as pris des glucides récemment",
+        detail: `Les glucides pris depuis ${hourLabel(recentCarbsAt)} (resucrage ou collation) faussent la prévision.${
+          // Une seule heure à retenir : celle de la 2e dose, quand il y en a une.
+          scheduledDose ? "" : ` Recontrôle vers ${hourLabel(nowMs + 90 * 60_000)}.`
+        }`,
       });
       doseStepEmitted = true;
     }
+  } else if (scheduledDose) {
+    // Une dose est déjà prévue cette nuit : le plan n'en ajoute pas une
+    // seconde sur une courbe qui ne la voit pas (empilement).
   } else if (input.events && baseSummary) {
     // Mode events : dose entière « pic ≤ 130 à partir de T+2h, plancher 80 »
     // sur la courbe simulée (lib/bedtime-dose.ts). Pas d'arrondi 0,5 U ni
@@ -572,11 +665,15 @@ export function computeNightPlan(input: NightBrainInput): NightPlan {
       id: "all-good",
       order: order++,
       kind: "all-good",
-      tone: "success",
-      headline: "Va te coucher, rien à ajuster",
-      detail: `Prédictions : ${predictions
-        .map((p) => `${p.label} ${p.glucose}`)
-        .join(" · ")} mg/dL. Cible nocturne (90-160) respectée toute la nuit.`,
+      tone: wakeTrusted ? "success" : "info",
+      headline: wakeTrusted ? "Va te coucher, rien à ajuster" : "Rien à faire maintenant",
+      detail: wakeTrusted
+        ? `Prédictions : ${predictions
+            .map((p) => `${p.label} ${p.glucose}`)
+            .join(" · ")} mg/dL. Cible nocturne (90-160) respectée toute la nuit.`
+        : `Aucune dose ni collation à prendre tout de suite. Ça ne garantit pas ton réveil : ~${wakeup.glucose} mg/dL est une estimation ${
+            band !== undefined ? `à ± ${band} près` : "que tes nuits n'ont pas encore vérifiée"
+          }.`,
     });
   }
 
@@ -596,5 +693,6 @@ export function computeNightPlan(input: NightBrainInput): NightPlan {
     risk: advice.risk,
     unreliableTooFresh: false,
     recheckAt,
+    wakeTrusted,
   };
 }

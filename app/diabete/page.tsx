@@ -34,7 +34,9 @@ import LenteCheckCard from "@/components/diabete/LenteCheckCard";
 import {
   lateFatLoad,
   lateCarbEquivalentGrams,
+  isSecondDoseBlockedByGlucose,
   nightBumpUnits,
+  SECOND_DOSE_MIN_GLUCOSE,
   NIGHT_BUMP_FROM_MG_DL,
   DEFAULT_NIGHT_COVERAGE,
 } from "@/lib/fat-coverage";
@@ -1234,7 +1236,7 @@ export default function DiabetePage() {
               {
                 body: isAppoint
                   ? `Les glucides pris pour ${r.mealLabel ?? "ta séance"} finissent d'être absorbés : ${r.units}U proposées. Vérifie ta glycémie avant d'injecter.`
-                  : `Il est temps de faire ${r.units}U pour couvrir les graisses/protéines de ton repas.`,
+                  : `2e dose prévue : ${r.units}U. Vérifie ta glycémie dans l'app avant d'injecter.`,
                 icon: "/icons/icon-192x192.png",
                 badge: "/icons/icon-192x192.png",
                 tag: `${isAppoint ? "post-session" : "split"}-${r.id}`,
@@ -1257,6 +1259,18 @@ export default function DiabetePage() {
 
   function handleConfirmSplitDose(reminder: SplitDoseReminder) {
     const isAppoint = (reminder.kind ?? "split") === "post-session";
+
+    // Glycémie basse et fraîche : la 2ᵉ dose ne se fait pas. Avant tout
+    // calcul, parce que le plafond prédictif plus bas la laissait passer.
+    if (
+      !isAppoint &&
+      isSecondDoseBlockedByGlucose({ glucose: liveGlucose?.value, glucoseAgeMin: liveGlucoseAgeMin })
+    ) {
+      window.alert(
+        `Tu es à ${Math.round(liveGlucose?.value ?? 0)} mg/dL : trop bas pour la 2e dose. Attends de repasser au-dessus de ${SECOND_DOSE_MIN_GLUCOSE}.`,
+      );
+      return;
+    }
 
     // Décembre 2026 — la 2ᵉ dose est REVÉRIFIÉE ici, au moment de la faire,
     // dans les deux sens : elle peut monter, puis elle peut être réduite.
@@ -1938,12 +1952,20 @@ export default function DiabetePage() {
       obsBuilt && obs
         ? { remainingG: obs.remainingG, enteredG: obsBuilt.enteredG, uncertain: obsBuilt.uncertain }
         : undefined;
-    // Split en attente
-    const upcomingSplit = splitDoseReminders
-      .filter((r) => r.status === "pending")
-      .map((r) => ({ ...r, minutesUntil: Math.round((new Date(r.triggerAt).getTime() - nowTick) / 60000) }))
-      .filter((r) => r.minutesUntil >= 0)
-      .sort((a, b) => a.minutesUntil - b.minutesUntil)[0];
+    // Split en attente. La 2e dose de la couverture de nuit passe d'abord, et
+    // compte encore 2 h après son heure : due et pas faite, elle disparaissait
+    // du plan, qui pouvait proposer une correction par-dessus.
+    const dated = splitDoseReminders.map((r) => ({
+      ...r,
+      minutesUntil: Math.round((new Date(r.triggerAt).getTime() - nowTick) / 60000),
+    }));
+    const byTime = (a: { minutesUntil: number }, b: { minutesUntil: number }) =>
+      a.minutesUntil - b.minutesUntil;
+    const upcomingSplit =
+      dated
+        .filter((r) => r.coverageDriver === "kcal" && r.status !== "dismissed" && r.minutesUntil >= -120)
+        .sort(byTime)[0] ??
+      dated.filter((r) => r.status === "pending" && r.minutesUntil >= 0).sort(byTime)[0];
     return {
       currentGlucose: refGlucose,
       trendArrow: refTrend,
@@ -1980,6 +2002,8 @@ export default function DiabetePage() {
       exerciseHoursAgo: exerciseAdjustment?.hoursAgo,
       pendingSplitUnits: upcomingSplit?.units,
       pendingSplitMinutesUntil: upcomingSplit?.minutesUntil,
+      // Couverture de nuit : le plan garde ce rappel au lieu de l'annuler.
+      pendingSplitDriver: upcomingSplit?.coverageDriver,
       // Le soir, on qualifie déficit/excès avec un seuil plus strict
       // (1,5 U), mais avec LA MÊME définition que la tuile — pas un
       // second seuillage dans night-brain. Un repas incertain n'est plus
@@ -2045,8 +2069,12 @@ export default function DiabetePage() {
   const personalGrg = useMemo(() => estimatePersonalGRG(hypoEvents), [hypoEvents]);
 
   const nightBrainInput = useMemo(
-    () => ({ ...bedtimeInput, personalGrg }),
-    [bedtimeInput, personalGrg],
+    () => ({
+      ...bedtimeInput,
+      personalGrg,
+      wakeErrorBand: measurePredictionAccuracy(nightPredictionLogs)?.band80,
+    }),
+    [bedtimeInput, personalGrg, nightPredictionLogs],
   );
 
   // Backtest : UNE prédiction de réveil par nuit, réécrite tant que la
@@ -2471,6 +2499,12 @@ export default function DiabetePage() {
               const appointGlucose = isAppoint ? liveGlucose?.value ?? null : null;
               const appointBlockedByGlucose =
                 isAppoint && isAppointBlockedByGlucose(appointGlucose, isDue);
+              const splitBlockedByGlucose =
+                !isAppoint &&
+                isSecondDoseBlockedByGlucose({
+                  glucose: liveGlucose?.value,
+                  glucoseAgeMin: liveGlucoseAgeMin,
+                });
               return (
                 <div
                   key={r.id}
@@ -2494,6 +2528,11 @@ export default function DiabetePage() {
                         ? `glucides de ${r.mealLabel ?? "ta séance"} encore en absorption`
                         : "couverture lipides"}
                     </p>
+                    {splitBlockedByGlucose && (
+                      <p className="text-[11px] text-warning mt-1 leading-snug">
+                        {`Glycémie à ${Math.round(liveGlucose?.value ?? 0)} mg/dL : trop bas pour cette dose. Attends de repasser au-dessus de ${SECOND_DOSE_MIN_GLUCOSE}.`}
+                      </p>
+                    )}
                     {appointBlockedByGlucose && (
                       <p className="text-[11px] text-warning mt-1 leading-snug">
                         {appointGlucose === null
@@ -2503,7 +2542,7 @@ export default function DiabetePage() {
                     )}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    {!appointBlockedByGlucose && (
+                    {!appointBlockedByGlucose && !splitBlockedByGlucose && (
                       <button
                         type="button"
                         onClick={() => handleConfirmSplitDose(r)}
