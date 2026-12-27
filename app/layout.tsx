@@ -30,13 +30,13 @@ const plexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "APEX — Diabète T1",
+  title: "Onde",
   description: "Diabète de type 1 : glycémie en direct, calcul des doses, bilan automatique",
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
-    title: "APEX",
+    title: "Onde",
   },
 };
 
@@ -73,12 +73,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <html suppressHydrationWarning> car ce script mute l'attribut
             data-theme avant l'hydratation React (pattern standard). */}
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
-        <link rel="icon" href="/favicon.ico" sizes="48x48" />
-        <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-        <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+        <link rel="icon" href="/icons/onde-favicon-32.png" type="image/png" sizes="32x32" />
+        <link rel="icon" href="/icons/onde-icon.svg" type="image/svg+xml" />
+        <link rel="apple-touch-icon" href="/icons/onde-apple-touch-icon.png" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-        <meta name="apple-mobile-web-app-title" content="APEX" />
+        <meta name="apple-mobile-web-app-title" content="Onde" />
       </head>
       <body className="min-h-full bg-bg-primary text-text-primary">
         <OfflineIndicator />

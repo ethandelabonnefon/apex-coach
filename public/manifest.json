@@ -1,6 +1,6 @@
 {
-  "name": "APEX",
-  "short_name": "APEX",
+  "name": "Onde",
+  "short_name": "Onde",
   "description": "Diabète de type 1 : glycémie en direct, calcul des doses, bilan automatique",
   "start_url": "/diabete",
   "display": "standalone",
@@ -9,34 +9,22 @@
   "orientation": "portrait",
   "icons": [
     {
-      "src": "/icons/favicon-96x96.png",
-      "sizes": "96x96",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "/icons/web-app-manifest-192x192.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "maskable"
-    },
-    {
-      "src": "/icons/icon-192x192.png",
+      "src": "/icons/onde-icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icons/web-app-manifest-512x512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "maskable"
-    },
-    {
-      "src": "/icons/icon-512x512.png",
+      "src": "/icons/onde-icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
+    },
+    {
+      "src": "/icons/onde-icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ],
   "shortcuts": [

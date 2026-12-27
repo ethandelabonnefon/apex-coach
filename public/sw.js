@@ -1,10 +1,12 @@
-// APEX Coach — Service Worker
+// Onde (ex-APEX) — Service Worker
 // v7 : app recentrée sur le diabète (modules sport et nutrition retirés).
 // La liste ci-dessous ne doit contenir QUE des pages qui existent :
 // `cache.addAll` échoue en bloc si une seule adresse répond en erreur ou en
 // redirection, et le service worker ne s'installe alors pas du tout.
 // v8 : rappel de la lente (boutons Oui / Non sur la notification).
-const CACHE_NAME = "apex-coach-v8";
+// v9 : nouveau nom et nouvelles icônes (Onde) ; purge l'ancien cache.
+// Le préfixe `apex-coach-` est un nom technique, il ne change pas.
+const CACHE_NAME = "apex-coach-v9";
 
 const PRECACHE_URLS = [
   "/",
@@ -91,12 +93,12 @@ self.addEventListener("push", (event) => {
     payload = event.data.json();
   } catch (_e) {
     payload = {
-      title: "APEX Coach",
+      title: "Onde",
       body: event.data.text(),
     };
   }
 
-  const title = payload.title || "APEX Coach";
+  const title = payload.title || "Onde";
   // Tag : si payload.tag fourni (ex: "split-<id>"), on l'utilise pour
   // permettre plusieurs notifs split simultanées. Sinon fallback au type.
   const notifTag = payload.tag || payload.type || "apex-alert";
@@ -111,8 +113,8 @@ self.addEventListener("push", (event) => {
     isLente;
   const options = {
     body: payload.body || "",
-    icon: "/icons/icon-192x192.png",
-    badge: "/icons/icon-192x192.png",
+    icon: "/icons/onde-icon-192.png",
+    badge: "/icons/onde-icon-192.png",
     tag: notifTag,
     // Les alertes hypo/hyper et les rappels de dose sont urgents → renotify
     renotify: isUrgent || payload.type === "hyper" || payload.type === "hyper-soon",
@@ -172,7 +174,7 @@ self.addEventListener("notificationclick", (event) => {
     self.clients
       .matchAll({ type: "window", includeUncontrolled: true })
       .then((clientList) => {
-        // Si une fenêtre APEX est déjà ouverte → la focus + navigue
+        // Si une fenêtre Onde est déjà ouverte → la focus + navigue
         for (const client of clientList) {
           const url = new URL(client.url);
           const sameOrigin = url.origin === self.location.origin;

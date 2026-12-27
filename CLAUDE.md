@@ -1,6 +1,8 @@
 @AGENTS.md
 
-# APEX Coach - Reference Documentation
+# Onde (ex-APEX Coach) - Reference Documentation
+
+> ⚠️ **Décembre 2026 — l'app s'appelle Onde.** Seuls le nom affiché, le logo et les icônes ont changé. `apex` reste le nom technique et ne doit **jamais** être renommé : clés de stockage (`apex-coach-storage`, `apex-theme`, `apex-backup-meta`, `apex-pattern-*`), événement `apex:wipe-blocked`, préfixe du cache dans `sw.js`, dépôt, adresse Vercel. Logo : `BRAND.md` §2. Une nouvelle version d'icône doit porter un **nouveau nom de fichier** (cache iOS + service worker).
 
 > ⚠️ **Novembre 2026 — app recentrée sur le diabète.** Les modules musculation, running, nutrition, les diagnostics, la page Profil et l'Overview ont été **retirés** (inutilisés). Ce qui suit dans ce fichier à leur sujet est de l'historique. État réel :
 > - **4 écrans** : Suivi (`/diabete`, aussi servi sur `/`), Historique, Docteur, Réglages (`/diabete/parametres`, qui a repris thème + matériel de l'ancien Profil). `/whoop` reste, accessible depuis Réglages. Les anciennes adresses sont redirigées dans `next.config.ts`.
@@ -61,7 +63,7 @@ apex-coach/
 │   └── diagnostic/               # Ancien formulaire diagnostic (legacy)
 │
 ├── components/
-│   ├── Logo.tsx                  # NEW : logo Pulse Cockpit (LogoMark + wordmark + tagline)
+│   ├── Logo.tsx                  # Logo Onde (LogoMark + nom + sous-titre)
 │   ├── SplashScreen.tsx          # Splash au load (logo + spinner, palette brand)
 │   ├── ui.tsx                    # LEGACY: anciens composants UI (Card, Button, Badge, Modal) — utilisés par pages existantes
 │   ├── ui/                       # DESIGN SYSTEM (Phase 1) : Button, Card, Input, NumberInput, StatCard, Badge, Progress, Skeleton
@@ -106,8 +108,7 @@ apex-coach/
 └── public/
     ├── manifest.json             # Config PWA
     ├── sw.js                     # Service worker (v4 : split tag + fix icon path)
-    ├── favicon.svg               # NEW : logo Pulse Cockpit canonique (source des PNGs)
-    └── icons/                    # Icônes app (régénérées via sharp depuis favicon.svg)
+    └── icons/                    # Icônes Onde (`onde-*`), fournies telles quelles ; source : onde-icon.svg
 ```
 
 ## Design System

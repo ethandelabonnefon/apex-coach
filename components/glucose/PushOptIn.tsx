@@ -259,7 +259,7 @@ function Body({
         <Info2
           tone="info"
           title="Installe l'app sur l'écran d'accueil"
-          body="Sur iPhone, les notifications fonctionnent uniquement quand APEX Coach est installée en PWA. Bouton Partage Safari → « Sur l'écran d'accueil », puis rouvre l'app depuis cette icône et reviens ici."
+          body="Sur iPhone, les notifications fonctionnent uniquement quand Onde est installée en PWA. Bouton Partage Safari → « Sur l'écran d'accueil », puis rouvre l'app depuis cette icône et reviens ici."
         />
       );
 
@@ -268,7 +268,7 @@ function Body({
         <Info2
           tone="error"
           title="Autorisation refusée"
-          body="Tu as bloqué les notifications. Va dans Réglages iOS → APEX Coach → Notifications pour réautoriser, puis reviens."
+          body="Tu as bloqué les notifications. Va dans Réglages iOS → Onde → Notifications pour réautoriser, puis reviens."
         />
       );
 

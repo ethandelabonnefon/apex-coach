@@ -2,6 +2,7 @@
 
 import { usePWA } from "@/hooks/usePWA";
 import { useState, useEffect } from "react";
+import { LogoMark } from "@/components/Logo";
 
 export function InstallBanner() {
   const { isInstalled, isStandalone, canInstall, promptInstall } = usePWA();
@@ -37,14 +38,9 @@ export function InstallBanner() {
       </button>
 
       <div className="flex items-center gap-4">
-        <div className="text-3xl shrink-0">
-          <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
-            <rect width="32" height="32" rx="8" fill="var(--accent)" />
-            <text x="16" y="22" textAnchor="middle" fill="#ffffff" fontSize="14" fontWeight="bold">A</text>
-          </svg>
-        </div>
+        <LogoMark size={32} alt="" />
         <div className="flex-1 min-w-0">
-          <h3 className="font-bold text-sm">Installe APEX</h3>
+          <h3 className="font-bold text-sm">Installe Onde</h3>
           <p className="text-xs text-text-secondary mt-0.5">
             {isIOS
               ? "Appuie sur Partager puis \"Sur l'écran d'accueil\""
